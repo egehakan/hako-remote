@@ -21,6 +21,7 @@ import {
   targetsAt,
   webLink,
 } from "./path-taps";
+import { tapModes } from "./program";
 import { TerminalSession } from "./session";
 import { type BufferCell, type SurfaceLayout, TerminalSurface } from "./surface";
 import type { TerminalLook } from "./theme";
@@ -225,7 +226,7 @@ export class TerminalController {
     if (cell === null) return "keyboard";
     this.tapCount += 1;
     this.set({ checking: null });
-    const mouse = this.surface.mouseTracking !== "none";
+    const { mouse, alternate } = tapModes(this.surface, this.session.program);
     const web = webLink(this.surface.linkAt(cell));
     if (web !== null) {
       window.open(web, "_blank", "noopener,noreferrer");
@@ -235,7 +236,7 @@ export class TerminalController {
       this.surface,
       cell,
       this.cwd,
-      !mouse && !this.surface.alternateScreen,
+      !mouse && !alternate,
       this.session.machine,
     );
     const known = targets.length === 0 ? null : knownTarget(targets, this.session.machine);

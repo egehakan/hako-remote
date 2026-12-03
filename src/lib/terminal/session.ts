@@ -2,10 +2,11 @@
 // order, and start over from a new snapshot whenever something may have been missed.
 
 import type { OutputFrame } from "@shared/frames";
-import type { TermSubscribeResult } from "@shared/protocol";
+import type { TermProgram, TermSubscribeResult } from "@shared/protocol";
 import { capFit } from "./fit";
 import { RpcFailure, relay } from "../connection";
 import { isOnline, MAC, statusOf } from "../machines";
+import { parseProgram } from "./program";
 import { SeqTracker } from "./seq";
 
 export type TerminalSink = {
@@ -85,6 +86,8 @@ export class TerminalSession {
   private fitSent: Size | null = null;
   /** The size the terminal has on the Mac by itself: the last one reported while none was asked for. */
   private macSize: Size | null = null;
+  /** What the program asked for, when the agent says so apart from the stream (AWS terminals). */
+  program: TermProgram | null = null;
 
   constructor(sessionId: string, sink: TerminalSink, machine: string = MAC) {
     this.sessionId = sessionId;
@@ -106,6 +109,7 @@ export class TerminalSession {
     this.cleanups.push(
       relay.onOutput(this.sessionId, this.onFrame),
       relay.on("term.size", this.onSize),
+      relay.on("term.program", this.onProgram),
       relay.on("term.closed", this.onClosed),
       relay.subscribe(this.onLink),
     );
@@ -191,6 +195,7 @@ export class TerminalSession {
       if (this.stopped) return;
 
       this.sink.replace(result.cols, result.rows, decodeBase64(result.snapshot));
+      this.program = parseProgram(result.program);
       this.tracker.reset(result.seq);
       const held = this.held;
       this.held = [];
@@ -232,6 +237,13 @@ export class TerminalSession {
     this.noteMacSize(size.cols, size.rows);
     this.sink.resize(size.cols, size.rows);
     this.set({ cols: size.cols, rows: size.rows });
+  };
+
+  private readonly onProgram = (data: unknown, machine: string): void => {
+    if (machine !== this.machine) return;
+    if ((data as { session_id?: string }).session_id !== this.sessionId) return;
+    const program = parseProgram(data);
+    if (program !== null) this.program = program;
   };
 
   /** A size reported while this screen asked for none is the Mac's own, and the most to ask for. */
