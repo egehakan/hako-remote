@@ -245,6 +245,25 @@ test("a subscription is stored for the session, and a notification arrives encry
   });
 });
 
+test("a notification of another machine names it, with a tag and topic of its own", async () => {
+  const { login, push } = relay();
+  const phone = browser("phone-machines");
+  const device = login();
+  await device.call("/api/push/subscribe", phone.subscription);
+  const before = received.length;
+  push.notify(WAITING);
+  push.notify({ ...WAITING, machine: "aws" });
+  await push.settled();
+  const [mac, aws] = received.slice(before);
+  const macPayload = JSON.parse(decrypt(phone, mac.body));
+  const awsPayload = JSON.parse(decrypt(phone, aws.body));
+  assert.equal("machine" in macPayload, false);
+  assert.equal(macPayload.tag, "hako:sess-0007");
+  assert.equal(awsPayload.machine, "aws");
+  assert.equal(awsPayload.tag, "hako:aws:sess-0007");
+  assert.notEqual(mac.headers.topic, aws.headers.topic);
+});
+
 test("a subscription the push service reports as gone is removed, and any other failure keeps it", async () => {
   for (const status of [404, 410]) {
     const { login, push, store, logs } = relay();
