@@ -316,6 +316,7 @@ export class PushService {
       session_id: notification.session_id,
       tab_id: notification.tab_id,
       ...(notification.preview_id === undefined ? {} : { preview_id: notification.preview_id }),
+      ...(notification.machine === undefined ? {} : { machine: notification.machine }),
       tag: notifyTag(notifySubject(notification)),
     });
     if (payload === null) {

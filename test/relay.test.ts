@@ -66,13 +66,13 @@ function answer(relay: Relay, agent: FakeSocket, forwarded: Sent, result: object
 test("a new client is told the agent's status", () => {
   const { connect } = setup();
   const { socket } = connect();
-  assert.deepEqual(socket.json, [
-    {
-      t: "evt",
-      event: "agent.status",
-      data: { online: true, name: "Studio", version: "1.2", hostname: "studio.local" },
-    },
-  ]);
+  assert.deepEqual(socket.json.length, 2);
+  assert.equal(socket.json[0].event, "agents.status");
+  assert.deepEqual(socket.json[1], {
+    t: "evt",
+    event: "agent.status",
+    data: { online: true, name: "Studio", version: "1.2", hostname: "studio.local" },
+  });
 });
 
 test("the same client id from two connections reaches the agent as two ids and each gets its own answer", () => {
@@ -90,9 +90,21 @@ test("the same client id from two connections reaches the agent as two ids and e
 
   answer(relay, agent, toAgentB, { from: "b" });
   answer(relay, agent, toAgentA, { from: "a" });
-  assert.deepEqual(a.socket.last(), { t: "res", id: "7", ok: true, result: { from: "a" } });
-  assert.deepEqual(b.socket.last(), { t: "res", id: "7", ok: true, result: { from: "b" } });
-  assert.equal(a.socket.json.length, 2);
+  assert.deepEqual(a.socket.last(), {
+    t: "res",
+    id: "7",
+    ok: true,
+    result: { from: "a" },
+    machine: "mac",
+  });
+  assert.deepEqual(b.socket.last(), {
+    t: "res",
+    id: "7",
+    ok: true,
+    result: { from: "b" },
+    machine: "mac",
+  });
+  assert.equal(a.socket.json.length, 3);
 });
 
 test("a client id that contains a colon is restored exactly", () => {
@@ -129,7 +141,7 @@ test("requests fail at once with agent_offline when there is no agent, and when 
   assert.deepEqual(socket.last().data, { online: true, name: "Studio" });
   request(relay, id, "2", "workspace.list");
   relay.detachAgent(agent);
-  const [failed, status] = socket.json.slice(-2);
+  const [failed, , status] = socket.json.slice(-3);
   assert.deepEqual([failed.id, failed.error.code], ["2", "agent_offline"]);
   assert.deepEqual(status.data, { online: false });
 });
@@ -141,12 +153,12 @@ test("a request the agent does not answer times out after 20 seconds", (t) => {
   request(relay, a.id, "1", "workspace.list");
   const forwarded = agent.last();
   t.mock.timers.tick(19_999);
-  assert.equal(a.socket.json.length, 1);
+  assert.equal(a.socket.json.length, 2);
   t.mock.timers.tick(1);
   assert.deepEqual([a.socket.last().id, a.socket.last().error.code], ["1", "timeout"]);
 
   answer(relay, agent, forwarded);
-  assert.equal(a.socket.json.length, 2);
+  assert.equal(a.socket.json.length, 3);
 });
 
 test("malformed requests get bad_request and never reach the agent", () => {
@@ -189,7 +201,7 @@ test("the agent is announced without a name when it never answers app.info", (t)
   const socket = new FakeSocket();
   relay.addClient(socket, "s");
   relay.attachAgent(new FakeSocket());
-  assert.equal(socket.json.length, 1);
+  assert.equal(socket.json.length, 2);
   t.mock.timers.tick(5000);
   assert.deepEqual(socket.last().data, { online: true });
 });
@@ -260,7 +272,7 @@ test("the agent hears term.unsubscribe only when the last subscriber leaves", ()
   const sentToAgent = () => agent.json.filter((frame) => frame.method === "term.unsubscribe");
 
   request(relay, a.id, "u", "term.unsubscribe", { session_id: "s1" });
-  assert.deepEqual(a.socket.last(), { t: "res", id: "u", ok: true, result: {} });
+  assert.deepEqual(a.socket.last(), { t: "res", id: "u", ok: true, result: {}, machine: "mac" });
   assert.equal(sentToAgent().length, 0);
 
   relay.removeClient(b.id);
@@ -314,7 +326,13 @@ test("a request may ask for more time than the default, and then outlasts it", a
   );
 
   answer(relay, agent, forwarded, { output: "done" });
-  assert.deepEqual(socket.last(), { t: "res", id: "2", ok: true, result: { output: "done" } });
+  assert.deepEqual(socket.last(), {
+    t: "res",
+    id: "2",
+    ok: true,
+    result: { output: "done" },
+    machine: "mac",
+  });
 });
 
 test("the time a request asks for is kept within the relay's limits", () => {

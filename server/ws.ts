@@ -8,13 +8,22 @@ import {
   PING_INTERVAL_MS,
 } from "../shared/protocol.ts";
 import { bearerToken, isAllowedOrigin, safeEqual } from "./auth.ts";
-import type { Config } from "./config.ts";
+import type { AgentKey, Config } from "./config.ts";
 import type { PreviewProxy } from "./previews/proxy.ts";
 import type { Relay, RelaySocket } from "./relay.ts";
 import { cookieName, parseCookies, type SessionStore } from "./sessions.ts";
 
 /** A client this far behind on reading is dropped; it reconnects and takes a fresh snapshot. */
 const MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
+
+/** The machine a key belongs to, or null. Every key is compared, so timing tells nothing. */
+export function machineOfKey(keys: AgentKey[], token: string): string | null {
+  let found: string | null = null;
+  for (const { machine, key } of keys) {
+    if (safeEqual(token, key) && found === null) found = machine;
+  }
+  return found;
+}
 
 function refuse(socket: Duplex, status: number, text: string): void {
   socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
@@ -84,7 +93,8 @@ export function attachWebSockets(
 
     if (pathname === "/ws/agent") {
       const token = bearerToken(request.headers.authorization);
-      if (token === null || !safeEqual(token, config.agentKey)) {
+      const machine = token === null ? null : machineOfKey(config.agentKeys, token);
+      if (machine === null) {
         refuse(socket, 401, "Unauthorized");
         return;
       }
@@ -96,7 +106,7 @@ export function attachWebSockets(
         );
         ws.on("close", () => relay.detachAgent(relaySocket));
         ws.on("error", () => ws.terminate());
-        relay.attachAgent(relaySocket);
+        relay.attachAgent(relaySocket, machine);
       });
       return;
     }

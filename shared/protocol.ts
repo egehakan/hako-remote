@@ -31,7 +31,13 @@ export type ErrorCode =
   | "busy";
 
 /** `limit` comes with `too_large` from `fs.archive` and `fs.extract`: the number that was exceeded. */
-export type RpcError = { code: ErrorCode; message: string; limit?: number };
+export type RpcError = {
+  code: ErrorCode;
+  message: string;
+  limit?: number;
+  /** With `agent_offline` from a relay that holds several machines: the machine asked for. */
+  machine?: string;
+};
 
 export type RequestFrame = {
   t: "req";
@@ -40,12 +46,16 @@ export type RequestFrame = {
   params?: unknown;
   /** How long the relay waits for the answer, when the default is too short. Client to relay only. */
   timeout_ms?: number;
+  /** The machine the request is for; `mac` when left out. Client to relay only. */
+  machine?: string;
 };
+/** `machine`, relay to client only, names the machine an agent's answer came from. */
 export type ResponseFrame =
-  | { t: "res"; id: string; ok: true; result: unknown }
-  | { t: "res"; id: string; ok: false; error: RpcError };
-export type NotificationFrame = { t: "ntf"; method: string; params?: unknown };
-export type EventFrame = { t: "evt"; event: string; data: unknown };
+  | { t: "res"; id: string; ok: true; result: unknown; machine?: string }
+  | { t: "res"; id: string; ok: false; error: RpcError; machine?: string };
+export type NotificationFrame = { t: "ntf"; method: string; params?: unknown; machine?: string };
+/** `machine`, relay to client only, names the machine an agent's event came from. */
+export type EventFrame = { t: "evt"; event: string; data: unknown; machine?: string };
 export type PingFrame = { t: "ping" };
 export type PongFrame = { t: "pong" };
 
@@ -59,7 +69,38 @@ export type AgentStatus = {
   hostname?: string;
 };
 
-export type AppInfo = { name: string; version: string; hostname: string; protocol: number };
+export type AppInfo = {
+  name: string;
+  version: string;
+  hostname: string;
+  protocol: number;
+  /** What the relay can do beyond protocol 1, added by the relay to the agent's answer. */
+  features?: string[];
+};
+
+/** The machine an unmodified agent, a request without `machine` and the legacy key mean. */
+export const DEFAULT_MACHINE = "mac";
+/** The relay feature, in `app.info.features`, of holding several machines. */
+export const FEATURE_MACHINES = "machines";
+export const MACHINE_ID_MAX = 32;
+
+export function isMachineId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9-]{1,32}$/.test(value);
+}
+
+/** One machine in the relay event `agents.status`. */
+export type MachineStatus = {
+  id: string;
+  label: string;
+  online: boolean;
+  /** When `online` last changed, in milliseconds since the epoch; null if it never connected. */
+  since: number | null;
+  name?: string;
+  version?: string;
+  hostname?: string;
+};
+
+export type AgentsStatus = { machines: MachineStatus[] };
 
 export type AgentState = {
   name: string;

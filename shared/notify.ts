@@ -1,6 +1,7 @@
 // The `notify` event of docs/protocol.md ("Notifications"): its shape, its limits and how a relay
 // cleans one. Shared by the relay, the web client, the service worker's payload and the mock agent.
 
+import { DEFAULT_MACHINE, isMachineId } from "./protocol.ts";
 import { isPreviewId } from "./previews.ts";
 
 export const NOTIFY_KINDS = [
@@ -20,6 +21,8 @@ export type NotifyEvent = {
   tab_id: string | null;
   /** The preview a `preview_ready` is about; only that kind has it. */
   preview_id?: string;
+  /** The machine it came from, set by the relay; left out for the Mac. */
+  machine?: string;
 };
 
 /** Which kinds a device wants, and whether it wants any at all. */
@@ -55,6 +58,8 @@ export type PushPayload = {
   tab_id: string | null;
   /** Set for `preview_ready` only. */
   preview_id?: string | null;
+  /** The machine of the terminal or preview; left out for the Mac. */
+  machine?: string;
   tag: string;
 };
 
@@ -69,12 +74,15 @@ export function notifyTag(sessionId: string): string {
 
 /**
  * What a notification is about, for collapsing and replacing: its terminal, or for a preview that
- * runs in no tab, the preview.
+ * runs in no tab, the preview. Another machine's subjects start with `<machine>:`; the Mac's have
+ * no prefix, so the tags on devices stay what they were before there were several machines.
  */
 export function notifySubject(
-  notification: Pick<NotifyEvent, "session_id" | "preview_id">,
+  notification: Pick<NotifyEvent, "session_id" | "preview_id" | "machine">,
 ): string {
-  return notification.session_id ?? `preview:${notification.preview_id ?? ""}`;
+  const subject = notification.session_id ?? `preview:${notification.preview_id ?? ""}`;
+  const machine = notification.machine;
+  return machine === undefined || machine === DEFAULT_MACHINE ? subject : `${machine}:${subject}`;
 }
 
 const encoder = new TextEncoder();
@@ -125,11 +133,14 @@ function cleanId(value: unknown): string | null {
  * Reads the data of a `notify` event. Returns the notification with its text cleaned and cut to
  * the limits, or null when it is not one the relay delivers: an unknown kind, no usable
  * `session_id` (which only `preview_ready` may leave out), a `preview_ready` without a valid
- * `preview_id`, or no title left once cleaned.
+ * `preview_id`, or no title left once cleaned. `machine` is the machine the relay received it
+ * from; without it, the data's own `machine` is kept (as a client reads the relay's event).
  */
-export function readNotify(data: unknown): NotifyEvent | null {
+export function readNotify(data: unknown, machine?: string): NotifyEvent | null {
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
+  // The relay names the machine itself; what an agent wrote there is not taken.
+  const from = machine ?? (isMachineId(record.machine) ? record.machine : DEFAULT_MACHINE);
   if (!isNotifyKind(record.kind)) return null;
   const previewId = record.kind === "preview_ready" ? record.preview_id : null;
   if (record.kind === "preview_ready" && !isPreviewId(previewId)) return null;
@@ -146,5 +157,6 @@ export function readNotify(data: unknown): NotifyEvent | null {
     session_id: sessionId,
     tab_id: cleanId(record.tab_id),
     ...(isPreviewId(previewId) ? { preview_id: previewId } : {}),
+    ...(from === DEFAULT_MACHINE ? {} : { machine: from }),
   };
 }
