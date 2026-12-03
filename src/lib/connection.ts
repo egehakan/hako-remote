@@ -4,9 +4,13 @@ import { BROWSER_FRAME_TYPE, type BrowserFrame, decodeBrowserFrame } from "@shar
 import { decodeOutputFrame, type OutputFrame } from "@shared/frames";
 import {
   type AgentStatus,
+  type AgentsStatus,
   CLOSE_SESSION_ENDED,
+  DEFAULT_MACHINE,
   type ErrorCode,
   IDLE_TIMEOUT_MS,
+  isMachineId,
+  type MachineStatus,
   PING_INTERVAL_MS,
 } from "@shared/protocol";
 
@@ -16,6 +20,11 @@ export type ConnectionSnapshot = {
   link: LinkState;
   /** Null until the relay has said whether the Mac is connected. */
   agent: AgentStatus | null;
+  /**
+   * Every machine the relay holds, from its `agents.status`; null until it has sent one, and for
+   * a relay that holds the Mac alone (which never does).
+   */
+  machines: MachineStatus[] | null;
 };
 
 export class RpcFailure extends Error {
@@ -31,7 +40,8 @@ export class RpcFailure extends Error {
 }
 
 type PendingRequest = { resolve: (value: unknown) => void; reject: (error: RpcFailure) => void };
-type EventHandler = (data: unknown) => void;
+/** `machine` is the machine an agent's event came from; the Mac for the relay's own events. */
+type EventHandler = (data: unknown, machine: string) => void;
 type OutputHandler = (frame: OutputFrame) => void;
 type BrowserFrameHandler = (frame: BrowserFrame) => void;
 
@@ -44,7 +54,7 @@ const SESSION_CHECK_MIN_MS = 5_000;
 
 class RelayConnection {
   private socket: WebSocket | null = null;
-  private snapshot: ConnectionSnapshot = { link: "idle", agent: null };
+  private snapshot: ConnectionSnapshot = { link: "idle", agent: null, machines: null };
   private wanted = false;
   private retryMs = RETRY_MIN_MS;
   private retryTimer: number | undefined;
@@ -87,17 +97,27 @@ class RelayConnection {
     window.removeEventListener("focus", this.onVisibilityChange);
     window.clearTimeout(this.retryTimer);
     this.dropSocket();
-    this.set({ link: "idle", agent: null });
+    this.set({ link: "idle", agent: null, machines: null });
   }
 
   /**
-   * Asks the Mac for something. `timeoutMs` is for the few requests that may take longer than the
-   * relay waits by default; the relay keeps it within its own limits.
+   * Asks a machine for something, the Mac when `machine` is left out. `timeoutMs` is for the few
+   * requests that may take longer than the relay waits by default; the relay keeps it within its
+   * own limits.
    */
-  request<T>(method: string, params: object = {}, timeoutMs?: number): Promise<T> {
+  request<T>(
+    method: string,
+    params: object = {},
+    timeoutMs?: number,
+    machine: string = DEFAULT_MACHINE,
+  ): Promise<T> {
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
       return Promise.reject(new RpcFailure("disconnected", "Not connected to the relay"));
+    }
+    // A relay that holds the Mac alone would send another machine's request to the Mac.
+    if (machine !== DEFAULT_MACHINE && this.snapshot.machines === null) {
+      return Promise.reject(new RpcFailure("agent_offline", "That machine is not connected"));
     }
     const id = String(this.nextRequestId++);
     return new Promise<T>((resolve, reject) => {
@@ -109,14 +129,24 @@ class RelayConnection {
           method,
           params,
           ...(timeoutMs === undefined ? {} : { timeout_ms: timeoutMs }),
+          // Left out for the Mac, so that a relay from before machines sees what it always did.
+          ...(machine === DEFAULT_MACHINE ? {} : { machine }),
         }),
       );
     });
   }
 
-  notify(method: string, params: object = {}): void {
+  notify(method: string, params: object = {}, machine: string = DEFAULT_MACHINE): void {
+    if (machine !== DEFAULT_MACHINE && this.snapshot.machines === null) return;
     if (this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify({ t: "ntf", method, params }));
+      this.socket.send(
+        JSON.stringify({
+          t: "ntf",
+          method,
+          params,
+          ...(machine === DEFAULT_MACHINE ? {} : { machine }),
+        }),
+      );
     }
   }
 
@@ -124,7 +154,10 @@ class RelayConnection {
     return addTo(this.eventHandlers, event, handler);
   }
 
-  /** Receives the binary output frames of one terminal session. Subscribing is a separate request. */
+  /**
+   * Receives the binary output frames of one terminal session. Subscribing is a separate request.
+   * Session ids are unique across machines, so the session id alone names the terminal.
+   */
   onOutput(sessionId: string, handler: OutputHandler): () => void {
     return addTo(this.outputHandlers, sessionId, handler);
   }
@@ -164,7 +197,7 @@ class RelayConnection {
         this.onUnauthorized();
         return;
       }
-      this.set({ link: "retrying", agent: null });
+      this.set({ link: "retrying", agent: null, machines: null });
       // A refused upgrade looks like any other failed connection, and through a proxy it can even
       // look like one that opened and dropped. So ask whether we are still logged in.
       void this.checkSession();
@@ -208,7 +241,7 @@ class RelayConnection {
 
   private reconnect(): void {
     this.dropSocket();
-    this.set({ link: "retrying", agent: null });
+    this.set({ link: "retrying", agent: null, machines: null });
     this.open();
   }
 
@@ -268,8 +301,14 @@ class RelayConnection {
     } else if (frame.t === "evt" && typeof frame.event === "string") {
       if (frame.event === "agent.status") {
         this.set({ agent: frame.data as AgentStatus });
+      } else if (frame.event === "agents.status") {
+        const machines = (frame.data as AgentsStatus | null)?.machines;
+        if (Array.isArray(machines)) this.set({ machines: machines.filter(isMachineStatus) });
       }
-      for (const handler of this.eventHandlers.get(frame.event) ?? []) handler(frame.data);
+      const machine = isMachineId(frame.machine) ? frame.machine : DEFAULT_MACHINE;
+      for (const handler of this.eventHandlers.get(frame.event) ?? []) {
+        handler(frame.data, machine);
+      }
     }
   }
 
@@ -286,10 +325,24 @@ class RelayConnection {
 
   private set(change: Partial<ConnectionSnapshot>): void {
     const next = { ...this.snapshot, ...change };
-    if (next.link === this.snapshot.link && next.agent === this.snapshot.agent) return;
+    if (
+      next.link === this.snapshot.link &&
+      next.agent === this.snapshot.agent &&
+      next.machines === this.snapshot.machines
+    ) {
+      return;
+    }
     this.snapshot = next;
     for (const listener of this.listeners) listener();
   }
+}
+
+function isMachineStatus(value: unknown): value is MachineStatus {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    isMachineId(record.id) && typeof record.label === "string" && typeof record.online === "boolean"
+  );
 }
 
 function addTo<T>(map: Map<string, Set<T>>, key: string, handler: T): () => void {

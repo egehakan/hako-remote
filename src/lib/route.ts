@@ -3,8 +3,22 @@ import { isCommitId, isValidRepoPath } from "../../shared/git.ts";
 import { normalizeAddress } from "../../shared/browser.ts";
 import { isPreviewId } from "../../shared/previews.ts";
 import { decodePath, encodePath } from "./files/paths";
+import { routeBase, splitMachinePath } from "./machine-ids";
+import { MAC, qualify, unqualify } from "./machines";
 
-export type Route =
+/**
+ * Where the app is. `machine` is set for an address of another machine than the Mac
+ * (`#/aws/tab/<id>`); without it the address is the Mac's, as every address was before there were
+ * several machines. A route's `tabId` is a client id (`qualify`), its paths are the machine's own.
+ */
+export type Route = BaseRoute & { machine?: string };
+
+/** The machine of a route: the Mac unless it names another. */
+export function machineOf(route: Route): string {
+  return route.machine ?? MAC;
+}
+
+type BaseRoute =
   | { name: "workspace" }
   | { name: "tab"; tabId: string }
   /** One live terminal, by session id, so a link or a notification can open it directly. */
@@ -59,8 +73,28 @@ export function areaOf(route: Route): Area {
   }
 }
 
+/** Routes that can belong to another machine than the Mac. */
+const MACHINE_ROUTES = new Set<Route["name"]>([
+  "tab",
+  "terminal",
+  "dir",
+  "file",
+  "repo",
+  "diff",
+  "commit",
+  "commitFile",
+]);
+
 export function parseRoute(hash: string): Route {
-  const path = hash.replace(/^#\/?/, "");
+  const { machine, rest } = splitMachinePath(hash.replace(/^#\/?/, ""));
+  const route = parseMacRoute(rest);
+  if (machine === null || !MACHINE_ROUTES.has(route.name)) return route;
+  return route.name === "tab"
+    ? { ...route, tabId: qualify(machine, route.tabId), machine }
+    : { ...route, machine };
+}
+
+function parseMacRoute(path: string): Route {
   if (path === "account") return { name: "account" };
   if (path === "git") return { name: "git" };
   if (path === "previews") return { name: "previews" };
@@ -173,17 +207,24 @@ export const routes = {
   previews: "#/previews",
   preview: (id: string) => `#/p/${id}`,
   browse: (url: string) => `#/b?u=${encodeURIComponent(url)}`,
-  repo: (repo: string) => `#/git/r${encodePath(repo)}`,
-  diff: (repo: string, file: string) => `#/git/r${encodePath(repo)}?f=${encodeURIComponent(file)}`,
-  commit: (repo: string, commit: string) => `#/git/r${encodePath(repo)}?c=${commit}`,
-  commitFile: (repo: string, commit: string, file: string) =>
-    `#/git/r${encodePath(repo)}?c=${commit}&f=${encodeURIComponent(file)}`,
+  repo: (repo: string, machine: string = MAC) => `${routeBase(machine)}/git/r${encodePath(repo)}`,
+  diff: (repo: string, file: string, machine: string = MAC) =>
+    `${routeBase(machine)}/git/r${encodePath(repo)}?f=${encodeURIComponent(file)}`,
+  commit: (repo: string, commit: string, machine: string = MAC) =>
+    `${routeBase(machine)}/git/r${encodePath(repo)}?c=${commit}`,
+  commitFile: (repo: string, commit: string, file: string, machine: string = MAC) =>
+    `${routeBase(machine)}/git/r${encodePath(repo)}?c=${commit}&f=${encodeURIComponent(file)}`,
   files: "#/files",
-  tab: (tabId: string) => `#/tab/${encodeURIComponent(tabId)}`,
-  terminal: (sessionId: string) => `#/t/${encodeURIComponent(sessionId)}`,
-  dir: (path: string) => `#/dir${encodePath(path)}`,
-  file: (path: string, line: number | null = null) =>
-    `#/file${encodePath(path)}${line === null ? "" : `?l=${line}`}`,
+  /** `tabId` is a client id (`qualify`), so it says its machine itself. */
+  tab: (tabId: string) => {
+    const { machine, id } = unqualify(tabId);
+    return `${routeBase(machine)}/tab/${encodeURIComponent(id)}`;
+  },
+  terminal: (sessionId: string, machine: string = MAC) =>
+    `${routeBase(machine)}/t/${encodeURIComponent(sessionId)}`,
+  dir: (path: string, machine: string = MAC) => `${routeBase(machine)}/dir${encodePath(path)}`,
+  file: (path: string, line: number | null = null, machine: string = MAC) =>
+    `${routeBase(machine)}/file${encodePath(path)}${line === null ? "" : `?l=${line}`}`,
 };
 
 export function navigate(hash: string, options: { replace?: boolean } = {}): void {
