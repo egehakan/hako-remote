@@ -150,7 +150,24 @@ export const FOLDER_NAME_MAX = 100;
 export type FolderCreateParams = { directory: string; window_id?: string };
 export type FolderCreateResult = { folder_id: string };
 
-export type TermSubscribeResult = { cols: number; rows: number; seq: number; snapshot: string };
+/**
+ * What the program in a terminal asked for, from an agent whose stream carries a multiplexer's own
+ * modes instead of the program's (the AWS agent's tmux).
+ */
+export type TermProgram = {
+  /** The program reads the mouse. */
+  mouse: boolean;
+  /** The program has the alternate screen: it is full-screen. */
+  alternate: boolean;
+};
+
+export type TermSubscribeResult = {
+  cols: number;
+  rows: number;
+  seq: number;
+  snapshot: string;
+  program?: TermProgram;
+};
 
 export type TerminalTheme = {
   terminal: {

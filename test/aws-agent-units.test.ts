@@ -30,7 +30,14 @@ import {
   PathRefused,
   resolveUnderHome,
 } from "../agent/paths.ts";
-import { historySnapshot } from "../agent/terminal.ts";
+import {
+  historySnapshot,
+  PROGRAM_MAX_WAIT_MS,
+  PROGRAM_QUIET_MS,
+  type TerminalHost,
+  TmuxTerminal,
+} from "../agent/terminal.ts";
+import { parseProgram, type Tmux } from "../agent/tmux.ts";
 import { commandLine } from "../agent/previews.ts";
 import { createFsMethods } from "../scripts/mock-files.ts";
 import type { NotifyEvent } from "../shared/notify.ts";
@@ -240,4 +247,89 @@ test("a snapshot puts history in the scrollback and leaves the screen blank for 
     commandLine("/h/it's", "pnpm dev", { PORT: "5173", A: "a b" }),
     "cd '/h/it'\\''s' && (export PORT='5173' A='a b'; pnpm dev)",
   );
+});
+
+test("tmux's mouse_any_flag and alternate_on become the program's modes", () => {
+  assert.deepEqual(parseProgram("0 0\n"), { mouse: false, alternate: false });
+  assert.deepEqual(parseProgram("1 0"), { mouse: true, alternate: false });
+  assert.deepEqual(parseProgram("1 1\n"), { mouse: true, alternate: true });
+  assert.equal(parseProgram(""), null);
+  assert.equal(parseProgram("#{mouse_any_flag} 0"), null);
+});
+
+test("the program's modes are read once output goes quiet, and told only when they change", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setImmediate", "Date"] });
+  // The client the subscribe attaches: a process that waits until it is stopped.
+  const dir = scratch();
+  const client = join(dir, "client.py");
+  writeFileSync(client, "import sys\nsys.stdin.read()\n");
+  const flush = async () => {
+    for (let index = 0; index < 5; index += 1) await Promise.resolve();
+  };
+  let program = { mouse: false, alternate: false };
+  let reads = 0;
+  const events: { event: string; data: any }[] = [];
+  const tmux = {
+    paneStateSync: () => ({ cols: 80, rows: 24, history: 0, program: { ...program } }),
+    historySync: () => "",
+    argv: () => [],
+    program: async () => {
+      reads += 1;
+      return { ...program };
+    },
+  } as unknown as Tmux;
+  const host: TerminalHost = {
+    tmux,
+    ptyHelper: client,
+    clientEnv: {},
+    sendOutput: () => {},
+    sendEvent: (event, data) => events.push({ event, data }),
+    sessionGone: () => {},
+  };
+  const terminal = new TmuxTerminal("11111111-2222-4333-8444-555555555555", host);
+  const output = (text: string) =>
+    (terminal as unknown as { emit(bytes: Uint8Array): void }).emit(Buffer.from(text));
+
+  assert.deepEqual(terminal.subscribe()?.program, { mouse: false, alternate: false });
+
+  // A burst is read once, after it.
+  output("a");
+  t.mock.timers.tick(PROGRAM_QUIET_MS - 20);
+  output("b");
+  t.mock.timers.tick(PROGRAM_QUIET_MS - 20);
+  assert.equal(reads, 0);
+  t.mock.timers.tick(20);
+  await flush();
+  assert.equal(reads, 1);
+  assert.deepEqual(events, []);
+
+  // vim starts: one event.
+  program = { mouse: true, alternate: true };
+  output("vim");
+  t.mock.timers.tick(PROGRAM_QUIET_MS);
+  await flush();
+  assert.deepEqual(events, [
+    {
+      event: "term.program",
+      data: { session_id: "11111111-2222-4333-8444-555555555555", mouse: true, alternate: true },
+    },
+  ]);
+
+  // Output that never stops is still read now and then.
+  reads = 0;
+  for (let elapsed = 0; elapsed <= PROGRAM_MAX_WAIT_MS; elapsed += 50) {
+    output(".");
+    t.mock.timers.tick(50);
+    await flush();
+  }
+  assert.equal(reads, 1);
+
+  // The same modes from the periodic sync say nothing; nothing is told after the last one left.
+  terminal.noteProgram({ mouse: true, alternate: true });
+  assert.equal(events.length, 1);
+  terminal.stopStreaming();
+  terminal.noteProgram({ mouse: false, alternate: false });
+  assert.equal(events.length, 1);
+  t.mock.timers.tick(PROGRAM_MAX_WAIT_MS);
+  rmSync(dir, { recursive: true, force: true });
 });

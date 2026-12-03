@@ -158,6 +158,10 @@ export async function startAgent(options: AgentOptions) {
   const HOME = realpathSync(options.home ?? homedir());
   const dataDir = options.dataDir ?? join(HOME, ".hako-agent");
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  // Zipped folders wait there to be downloaded, which the path guard allows only under home.
+  if (!isUnder(HOME, realpathSync(dataDir))) {
+    throw new Error(`the data directory ${dataDir} must be inside ${HOME}`);
+  }
   const env = cleanEnvironment(process.env, HOME);
   const tmux = new Tmux(options.tmuxSocket ?? "hako", TMUX_CONFIG, env);
   const clientEnv = { ...env, TERM: "xterm-256color", COLORTERM: "truecolor" };
@@ -377,7 +381,8 @@ export async function startAgent(options: AgentOptions) {
       terminals.delete(id);
       statuses.clear(id);
     }
-    for (const id of live.keys()) terminalOf(id);
+    // Behind the reads that follow output, for a program that changes its modes without drawing.
+    for (const [id, info] of live) terminalOf(id).noteProgram(info.program);
     // An agent that has quit leaves its shell behind, and its status goes with it.
     for (const [id, info] of live) {
       if (SHELLS.has(info.command) && statuses.get(id)?.status !== "working" && statuses.get(id)) {
