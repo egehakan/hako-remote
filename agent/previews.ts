@@ -97,7 +97,11 @@ export function answers(port: number, path: string): Promise<boolean> {
 
 const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
-/** The line typed into a preview's tab: into its directory, with its variables, then the command. */
+/**
+ * The line typed into a preview's tab: into its directory, with its variables, then the command.
+ * The spaces inside the parentheses matter: the preview skill's commands start with `(` themselves,
+ * and `((` is an arithmetic expression to bash and zsh.
+ */
 export function commandLine(
   directory: string,
   command: string,
@@ -106,7 +110,7 @@ export function commandLine(
   const exports = Object.entries(env)
     .map(([key, value]) => `${key}=${quoted(value)}`)
     .join(" ");
-  return `cd ${quoted(directory)} && (${exports ? `export ${exports}; ` : ""}${command})`;
+  return `cd ${quoted(directory)} && ( ${exports ? `export ${exports}; ` : ""}${command} )`;
 }
 
 function gitRoot(directory: string): string | null {
