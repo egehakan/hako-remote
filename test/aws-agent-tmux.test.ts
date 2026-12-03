@@ -124,6 +124,7 @@ test(
 
       const subscribed = await relay.call("term.subscribe", { session_id: sessionId });
       assert.equal(subscribed.seq, 0);
+      assert.deepEqual(subscribed.program, { mouse: false, alternate: false });
       await sleep(800);
       relay.input(sessionId, "cd sub 2>/dev/null; echo hako-$((6*7))\r");
       await until("the echo", () => relay.output.get(sessionId)?.includes("hako-42"));
@@ -170,6 +171,22 @@ test(
         timeout: 2_000,
       });
       assert.equal(lonely.status, 0);
+
+      // A full-screen program that reads the mouse, then the shell again: tmux's own mouse stays on.
+      const program = (mouse: boolean) => () =>
+        relay.events.find(
+          (item) =>
+            item.event === "term.program" &&
+            item.data.session_id === sessionId &&
+            item.data.mouse === mouse &&
+            item.data.alternate === mouse,
+        );
+      relay.input(
+        sessionId,
+        "printf '\\e[?1000h\\e[?1006h\\e[?1049h'; sleep 2; printf '\\e[?1049l\\e[?1006l\\e[?1000l'\r",
+      );
+      await until("the program taking the mouse", program(true), 3_000);
+      await until("the shell back", program(false), 5_000);
 
       // A restart of the agent: the session lives on in tmux and comes back with its screen.
       await agent.stop();

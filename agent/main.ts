@@ -1,6 +1,10 @@
 // Starts the AWS agent with the configuration of ~/.config/hako-agent/env.
 //
 //   node agent/main.ts
+//
+// A second agent beside the installed one (for a test) needs its own of all three:
+// HAKO_AGENT_CONFIG (the file), HAKO_AGENT_DATA_DIR (instead of ~/.hako-agent) and
+// HAKO_AGENT_TMUX_SOCKET (instead of `hako`), or it would take over the installed one's sessions.
 
 import { ConfigError, loadConfig } from "./config.ts";
 import { startAgent } from "./agent.ts";
@@ -14,7 +18,11 @@ try {
   process.exit(78);
 }
 
-const agent = await startAgent(config);
+const agent = await startAgent({
+  ...config,
+  dataDir: process.env.HAKO_AGENT_DATA_DIR || undefined,
+  tmuxSocket: process.env.HAKO_AGENT_TMUX_SOCKET || undefined,
+});
 
 let stopping = false;
 const stop = () => {

@@ -326,7 +326,7 @@ Mac not answering at all) to mean that both methods are there.
 
 | Method | Kind | Params | Result |
 |---|---|---|---|
-| `term.subscribe` | req | `{ session_id }` | `{ cols, rows, seq, snapshot }` |
+| `term.subscribe` | req | `{ session_id }` | `{ cols, rows, seq, snapshot, program? }` |
 | `term.unsubscribe` | req | `{ session_id }` | `{}` |
 | `term.input` | ntf | `{ session_id, data }` | |
 | `term.resize` | req | `{ session_id, cols, rows }` | `{ cols, rows }` |
@@ -426,6 +426,30 @@ arrive as stray input. Neither the snapshot nor the stream needs to hide such re
   restore the mouse tracking mode and mode 1006 along with the other modes. Pasted text has its line breaks turned into `CR` and, when the
   program asked for bracketed paste, is wrapped in `ESC [ 200 ~` and `ESC [ 201 ~`.
 - Input for a session that is not known, or has ended, is dropped.
+
+#### The program inside a multiplexer
+
+An agent whose terminals run inside a multiplexer streams the multiplexer's screen, so the modes the
+client sees are the multiplexer's and not the program's. The AWS agent's tmux (`mouse on`, no
+alternate screen for its client) always has mouse tracking on and never the alternate screen, which
+alone would turn every tap into a click. Such an agent says what the program wants apart from the
+stream:
+
+- `program` in the `term.subscribe` result: `{ mouse, alternate }`, both booleans. `mouse` is true
+  while the program in the active pane has mouse tracking on (`1000`, `1002` or `1003`; tmux's
+  `#{mouse_any_flag}`), `alternate` while it has the alternate screen (`#{alternate_on}`).
+- Event `term.program` (`{ session_id, mouse, alternate }`) when either changes while the session
+  streams. It is delivered like `term.size`, to the session's subscribers only. The AWS agent asks
+  tmux 120 ms after output goes quiet (at least once a second while output keeps coming), and again
+  every 1.5 s with the list of sessions it reads anyway, which catches a program that changes its
+  modes without drawing.
+- When the client has a `program` for a session, it decides taps by it instead of by its own
+  emulator's modes: a tap clicks only while `mouse` is true (and the stream has mouse tracking on,
+  which carries the click to the multiplexer, which hands it on), else it raises the keyboard, and
+  paths are looked for at a tap only while both are false. Scrolling is unchanged. Clicks are still
+  encoded from the stream's modes, since the multiplexer is what reads them.
+- The desktop app sends neither: its stream's modes are the program's. A client that does not know
+  `program` ignores it, and the field and the event are additive in v1.
 
 #### Size
 

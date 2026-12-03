@@ -1,6 +1,7 @@
 // The agent's tmux server (`tmux -L hako`, configured by agent/tmux.conf): every command it runs.
 
 import { spawn, spawnSync } from "node:child_process";
+import type { TermProgram } from "../shared/protocol.ts";
 
 /** One session as `listSessions` sees it, with its active pane. */
 export type SessionInfo = {
@@ -13,12 +14,18 @@ export type SessionInfo = {
   pid: number;
   cols: number;
   rows: number;
+  program: TermProgram;
 };
 
 export type Run = { code: number; stdout: string; stderr: string };
 
 /** tmux prints control characters escaped, all but the tab. */
 const SEPARATOR = "\t";
+/**
+ * What the program in the active pane asked for. The client's stream cannot show it: tmux keeps the
+ * mouse on (`mouse on`) and leaves the client on the normal screen.
+ */
+const PROGRAM_FORMAT = "#{mouse_any_flag} #{alternate_on}";
 const SESSION_FORMAT = [
   "#{session_name}",
   "#{session_created}",
@@ -28,9 +35,17 @@ const SESSION_FORMAT = [
   "#{window_width}",
   "#{window_height}",
   "#{window_active}#{pane_active}",
+  PROGRAM_FORMAT,
   // Last, since a program may put a tab in its title.
   "#{pane_title}",
 ].join(SEPARATOR);
+const TITLE_FIELD = 9;
+
+/** `PROGRAM_FORMAT` as tmux printed it, or null when it is not that. */
+export function parseProgram(text: string): TermProgram | null {
+  const match = /^([01]) ([01])$/.exec(text.trim());
+  return match ? { mouse: match[1] === "1", alternate: match[2] === "1" } : null;
+}
 
 export class Tmux {
   readonly socket: string;
@@ -84,9 +99,9 @@ export class Tmux {
     const sessions = new Map<string, SessionInfo>();
     for (const line of result.stdout.split("\n")) {
       const fields = line.split(SEPARATOR);
-      if (fields.length < 9) continue;
-      const [name, created, cwd, command, pid, cols, rows, active] = fields;
-      const title = fields.slice(8).join(SEPARATOR);
+      if (fields.length <= TITLE_FIELD) continue;
+      const [name, created, cwd, command, pid, cols, rows, active, program] = fields;
+      const title = fields.slice(TITLE_FIELD).join(SEPARATOR);
       // A session someone split into several panes is shown by its active pane.
       if (sessions.has(name) && active !== "11") continue;
       sessions.set(name, {
@@ -98,6 +113,7 @@ export class Tmux {
         pid: Number(pid),
         cols: Number(cols),
         rows: Number(rows),
+        program: parseProgram(program) ?? { mouse: false, alternate: false },
       });
     }
     return [...sessions.values()];
@@ -129,19 +145,32 @@ export class Tmux {
     await this.run(["set-environment", "-t", `=${name}`, key, value]);
   }
 
-  /** Window size and history length of a session, read at once (it is part of a subscribe). */
-  paneStateSync(name: string): { cols: number; rows: number; history: number } | null {
+  /**
+   * Window size, history length and the program's modes of a session, read at once (it is part of
+   * a subscribe).
+   */
+  paneStateSync(
+    name: string,
+  ): { cols: number; rows: number; history: number; program: TermProgram } | null {
     const result = this.runSync([
       "display-message",
       "-p",
       "-t",
       `=${name}:`,
-      "#{window_width} #{window_height} #{history_size}",
+      `#{window_width} #{window_height} #{history_size} ${PROGRAM_FORMAT}`,
     ]);
     if (result.code !== 0) return null;
-    const [cols, rows, history] = result.stdout.trim().split(" ").map(Number);
+    const fields = result.stdout.trim().split(" ");
+    const [cols, rows, history] = fields.slice(0, 3).map(Number);
     if (!Number.isFinite(cols) || !Number.isFinite(rows)) return null;
-    return { cols, rows, history: history || 0 };
+    const program = parseProgram(fields.slice(3).join(" ")) ?? { mouse: false, alternate: false };
+    return { cols, rows, history: history || 0, program };
+  }
+
+  /** What the program in a session's active pane asked for, or null when the session is gone. */
+  async program(name: string): Promise<TermProgram | null> {
+    const result = await this.run(["display-message", "-p", "-t", `=${name}:`, PROGRAM_FORMAT]);
+    return result.code === 0 ? parseProgram(result.stdout) : null;
   }
 
   /** The last `lines` lines of history above the screen, with colours, wrapped lines joined. */

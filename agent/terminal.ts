@@ -4,7 +4,7 @@
 // itself only has to carry the history above the screen.
 
 import { type ChildProcess, spawn } from "node:child_process";
-import type { TermSubscribeResult } from "../shared/protocol.ts";
+import type { TermProgram, TermSubscribeResult } from "../shared/protocol.ts";
 import { sessionName } from "./ids.ts";
 import type { Tmux } from "./tmux.ts";
 
@@ -15,6 +15,12 @@ export const SNAPSHOT_HISTORY_LINES = 2_000;
 /** How long a client stays attached after the last subscriber left, for one that comes back. */
 const DETACH_DELAY_MS = 200;
 const REATTACH_DELAY_MS = 500;
+/**
+ * A program switches the mouse or the alternate screen as it draws, so tmux is asked again once
+ * output has been quiet this long, and at least this often while it keeps coming.
+ */
+export const PROGRAM_QUIET_MS = 120;
+export const PROGRAM_MAX_WAIT_MS = 1_000;
 
 export type TerminalHost = {
   tmux: Tmux;
@@ -52,6 +58,12 @@ export class TmuxTerminal {
   private base: Size | null = null;
   private detachTimer: ReturnType<typeof setTimeout> | null = null;
   private failedAttaches = 0;
+  /** What subscribers were last told the program asked for. */
+  private program: TermProgram | null = null;
+  private programTimer: ReturnType<typeof setTimeout> | null = null;
+  private programDeadline = 0;
+  private readingProgram = false;
+  private readProgramAgain = false;
   private readonly host: TerminalHost;
 
   constructor(id: string, host: TerminalHost) {
@@ -72,6 +84,8 @@ export class TmuxTerminal {
       Math.min(state.history, SNAPSHOT_HISTORY_LINES),
     );
     const snapshot = historySnapshot(history, this.size.rows);
+    if (this.streaming) this.noteProgram(state.program);
+    else this.program = state.program;
     this.streaming = true;
     this.detach();
     const result: TermSubscribeResult = {
@@ -79,6 +93,7 @@ export class TmuxTerminal {
       rows: this.size.rows,
       seq: this.seq,
       snapshot: Buffer.from(snapshot, "utf8").toString("base64"),
+      program: { ...state.program },
     };
     // After the answer has gone: its output must not overtake it.
     setImmediate(() => {
@@ -114,6 +129,15 @@ export class TmuxTerminal {
     }, DETACH_DELAY_MS);
   }
 
+  /** What the program asked for, read by someone else: subscribers hear when it changed. */
+  noteProgram(program: TermProgram): void {
+    if (!this.streaming) return;
+    const last = this.program;
+    if (last?.mouse === program.mouse && last.alternate === program.alternate) return;
+    this.program = { ...program };
+    this.host.sendEvent("term.program", { session_id: this.id, ...program });
+  }
+
   /** The session ended: subscribers are told, and nothing is attached any more. */
   ended(): void {
     this.detach();
@@ -139,7 +163,38 @@ export class TmuxTerminal {
   private emit(bytes: Uint8Array): void {
     const start = this.seq;
     this.seq += bytes.length;
-    if (this.streaming) this.host.sendOutput(this.id, start, bytes);
+    if (!this.streaming) return;
+    this.host.sendOutput(this.id, start, bytes);
+    this.queueProgramRead();
+  }
+
+  private queueProgramRead(): void {
+    const now = Date.now();
+    if (this.programTimer === null) this.programDeadline = now + PROGRAM_MAX_WAIT_MS;
+    else clearTimeout(this.programTimer);
+    const wait = Math.max(0, Math.min(PROGRAM_QUIET_MS, this.programDeadline - now));
+    this.programTimer = setTimeout(() => {
+      this.programTimer = null;
+      void this.readProgram();
+    }, wait);
+  }
+
+  private async readProgram(): Promise<void> {
+    if (this.readingProgram) {
+      this.readProgramAgain = true;
+      return;
+    }
+    this.readingProgram = true;
+    try {
+      const program = await this.host.tmux.program(this.name);
+      if (program) this.noteProgram(program);
+    } finally {
+      this.readingProgram = false;
+    }
+    if (this.readProgramAgain) {
+      this.readProgramAgain = false;
+      void this.readProgram();
+    }
   }
 
   private attach(): void {
@@ -174,6 +229,10 @@ export class TmuxTerminal {
   }
 
   private detach(): void {
+    if (this.programTimer) {
+      clearTimeout(this.programTimer);
+      this.programTimer = null;
+    }
     if (this.detachTimer) {
       clearTimeout(this.detachTimer);
       this.detachTimer = null;
