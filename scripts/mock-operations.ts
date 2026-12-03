@@ -60,6 +60,10 @@ export class LimitFailure extends FsFailure {
 type Options = {
   /** The directories of the workspace's folders, which may not go to the Trash. */
   folderDirectories: () => string[];
+  /** Where trashed things go; `.Trash` at the top of the tree if left out. */
+  trash?: string;
+  /** Where archives are built; `.hako/archives` at the top of the tree if left out. */
+  archives?: string;
 };
 
 const CHOICES: readonly string[] = ["fail", "rename", "replace"];
@@ -97,8 +101,8 @@ function freeName(directory: string, name: string, isDirectory: boolean): string
 }
 
 export function createOperationMethods(root: string, options: Options) {
-  const trash = join(root, ".Trash");
-  const archives = join(root, ".hako", "archives");
+  const trash = options.trash ?? join(root, ".Trash");
+  const archives = options.archives ?? join(root, ".hako", "archives");
 
   /**
    * Where a path is, without following a link at its end: its directory's real location, which

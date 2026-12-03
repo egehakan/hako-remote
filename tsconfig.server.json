@@ -14,5 +14,5 @@
     "noUnusedParameters": true,
     "types": ["node"]
   },
-  "include": ["server", "shared", "scripts", "test"]
+  "include": ["server", "shared", "scripts", "test", "agent"]
 }
