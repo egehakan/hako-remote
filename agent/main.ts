@@ -3,7 +3,7 @@
 //   node agent/main.ts
 //
 // A second agent beside the installed one (for a test) needs its own of all three:
-// HAKO_AGENT_CONFIG (the file), HAKO_AGENT_DATA_DIR (instead of ~/.hako-agent) and
+// HAKO_AGENT_CONFIG (the file), HAKO_AGENT_DATA_DIR (instead of ~/.hako-agent, and inside home) and
 // HAKO_AGENT_TMUX_SOCKET (instead of `hako`), or it would take over the installed one's sessions.
 
 import { ConfigError, loadConfig } from "./config.ts";
