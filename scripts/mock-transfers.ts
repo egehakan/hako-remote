@@ -63,6 +63,8 @@ type Options = {
   /** How long an upload may sit untouched; the protocol's 15 minutes unless a test shortens it. */
   idleMs?: number;
   log?: (line: string) => void;
+  /** A lasting uploads area to use, which is then kept at dispose; a throwaway one if left out. */
+  uploadsRoot?: string;
 };
 
 const SWEEP_EVERY_MS = 30_000;
@@ -95,7 +97,11 @@ function today(): string {
 export function createTransferMethods(root: string, options: Options = {}) {
   const idleMs = options.idleMs ?? UPLOAD_IDLE_MS;
   const log = options.log ?? (() => {});
-  const uploadsRoot = realpathSync(mkdtempSync(join(tmpdir(), "hako-mock-uploads-")));
+  const lasting = options.uploadsRoot !== undefined;
+  if (lasting) mkdirSync(options.uploadsRoot!, { recursive: true, mode: 0o700 });
+  const uploadsRoot = realpathSync(
+    options.uploadsRoot ?? mkdtempSync(join(tmpdir(), "hako-mock-uploads-")),
+  );
   const uploads = new Map<string, Upload>();
   const finished = new Map<string, { result: FsUploadEndResult; at: number }>();
 
@@ -420,7 +426,7 @@ export function createTransferMethods(root: string, options: Options = {}) {
     dispose(): void {
       clearInterval(sweeper);
       for (const upload of [...uploads.values()]) discard(upload);
-      rmSync(uploadsRoot, { recursive: true, force: true });
+      if (!lasting) rmSync(uploadsRoot, { recursive: true, force: true });
     },
   };
 }

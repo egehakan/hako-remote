@@ -650,6 +650,8 @@ export type GitMethodOptions = {
   switchDelayMs: number;
   /** False leaves out merging, and the merge state of `git.status`, as an app from before them. */
   merge: boolean;
+  /** The environment git runs in; the mock's sealed one, deaf to the owner's configuration, if left out. */
+  env?: NodeJS.ProcessEnv;
 };
 
 /** How often the mock looks for changes made behind its back, by its shell or by an editor. */
@@ -674,7 +676,7 @@ export function createGitMethods(
   windows: () => Window[],
   options: GitMethodOptions,
 ): Record<string, Method> {
-  const env = gitEnvironment(home);
+  const env = options.env ?? gitEnvironment(home);
   /** Repositories found by the last walk, by path, with the folder each belongs to. */
   let known = new Map<string, string>();
   const busy = new Set<string>();

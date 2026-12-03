@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Tells the Hako AWS agent that the coding agent of this terminal waits, is done or works again.
+
+Usage: hako-notify <waiting|done|working> [message]
+
+Claude Code's hooks run it (Notification -> waiting, Stop -> done, UserPromptSubmit -> working)
+and pass their JSON on stdin, whose "message" is used when no message is given. The terminal is
+named by $HAKO_SESSION_ID, or else found from $TMUX_PANE in the agent's tmux server. It always
+exits 0 within a second, saying nothing, so a missing agent never troubles the hook.
+"""
+
+import json
+import os
+import re
+import select
+import socket
+import subprocess
+import sys
+
+SOCKET = os.path.expanduser("~/.hako-agent/notify.sock")
+UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def hook_input():
+    if sys.stdin is None or sys.stdin.isatty():
+        return {}
+    try:
+        ready, _, _ = select.select([sys.stdin], [], [], 0.3)
+        if not ready:
+            return {}
+        data = json.loads(sys.stdin.read(65536) or "{}")
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def session_id():
+    value = os.environ.get("HAKO_SESSION_ID", "")
+    if UUID.match(value):
+        return value
+    pane, server = os.environ.get("TMUX_PANE"), os.environ.get("TMUX", "").split(",")[0]
+    if not pane or not server:
+        return None
+    try:
+        name = subprocess.run(
+            ["tmux", "-S", server, "display-message", "-p", "-t", pane, "#{session_name}"],
+            capture_output=True, text=True, timeout=0.5,
+        ).stdout.strip()
+    except Exception:
+        return None
+    value = name[len("hako-"):] if name.startswith("hako-") else ""
+    return value if UUID.match(value) else None
+
+
+def main():
+    if len(sys.argv) < 2 or not os.path.exists(SOCKET):
+        return
+    kind = sys.argv[1]
+    data = hook_input()
+    message = " ".join(sys.argv[2:]) or data.get("message") or ""
+    sid = session_id()
+    if sid is None:
+        return
+    line = json.dumps({"kind": kind, "session_id": sid, "message": str(message)[:1000],
+                       "event": data.get("hook_event_name")})
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(0.5)
+    client.connect(SOCKET)
+    client.sendall((line + "\n").encode("utf-8"))
+    client.close()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        pass
+    sys.exit(0)
