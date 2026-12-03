@@ -26,6 +26,7 @@ import { plural } from "@/lib/git/repos";
 import { useCommit, useRepo } from "@/lib/git/store";
 import { useConnection } from "@/lib/hooks";
 import { routes } from "@/lib/route";
+import { useMachine } from "@/lib/machines";
 
 type CommitViewProps = {
   repoPath: string;
@@ -35,6 +36,7 @@ type CommitViewProps = {
 
 /** One commit: what it says, who made it and when, and the files it changed. */
 export function CommitView({ repoPath, commitId }: CommitViewProps) {
+  const machine = useMachine();
   const { link, agent } = useConnection();
   const offline = link === "open" && agent?.online === false;
   const repo = useRepo(repoPath);
@@ -61,7 +63,7 @@ export function CommitView({ repoPath, commitId }: CommitViewProps) {
           className="size-11 wide:hidden"
           aria-label="Back to the graph"
           nativeButton={false}
-          render={<a href={routes.repo(repoPath)} />}
+          render={<a href={routes.repo(repoPath, machine)} />}
         >
           <ChevronLeftIcon />
         </Button>
@@ -114,7 +116,7 @@ export function CommitView({ repoPath, commitId }: CommitViewProps) {
                       {commit.parents.map((parent) => (
                         <a
                           key={parent}
-                          href={routes.commit(repoPath, parent)}
+                          href={routes.commit(repoPath, parent, machine)}
                           className="rounded font-mono text-xs leading-5 text-lid underline decoration-lid/40 underline-offset-2 outline-none hover:decoration-lid focus-visible:ring-2 focus-visible:ring-ring/60"
                         >
                           {parent.slice(0, 7)}
@@ -157,7 +159,7 @@ export function CommitView({ repoPath, commitId }: CommitViewProps) {
                 {files.map((file) => (
                   <FileRow
                     key={file.path}
-                    href={routes.commitFile(repoPath, commit.id, file.path)}
+                    href={routes.commitFile(repoPath, commit.id, file.path, machine)}
                     file={file}
                     selected={false}
                   />
@@ -189,7 +191,7 @@ export function CommitView({ repoPath, commitId }: CommitViewProps) {
               variant="ghost"
               size="touch"
               nativeButton={false}
-              render={<a href={routes.repo(repoPath)} />}
+              render={<a href={routes.repo(repoPath, machine)} />}
             >
               Back to the graph
             </Button>

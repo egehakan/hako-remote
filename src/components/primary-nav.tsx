@@ -7,7 +7,8 @@ import {
 } from "lucide-react";
 import type { ComponentType } from "react";
 import { BoxMark } from "@/components/box-mark";
-import { useConnection } from "@/lib/hooks";
+import { useRelaySnapshot } from "@/lib/hooks";
+import { onlineMachines } from "@/lib/machines";
 import { usePreviews } from "@/lib/previews/store";
 import { type Area, routes } from "@/lib/route";
 import { cn } from "@/lib/utils";
@@ -45,8 +46,7 @@ const HOME: Record<Area, string> = {
 
 /** The app's areas: a bar under the thumb on a phone, a rail down the left side on a wide screen. */
 export function PrimaryNav({ area, resume, hiddenOnPhone }: PrimaryNavProps) {
-  const { link, agent } = useConnection();
-  const online = link === "open" && agent?.online === true;
+  const online = onlineMachines(useRelaySnapshot()).length > 0;
   const { previews } = usePreviews();
   const running = online
     ? (previews ?? []).filter((preview) => preview.status === "running").length

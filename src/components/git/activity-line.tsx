@@ -5,9 +5,11 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { dismissActivity, useActivity } from "@/lib/git/store";
 import { cn } from "@/lib/utils";
+import { useMachine } from "@/lib/machines";
 
 /** What is being done to a repository right now, or how the last thing done to it ended. */
 export function ActivityLine({ repo, className }: { repo: GitRepo; className?: string }) {
+  const machine = useMachine();
   const ui = useGitUi();
   const activity = useActivity(repo.path);
   if (activity === null) return null;
@@ -51,7 +53,7 @@ export function ActivityLine({ repo, className }: { repo: GitRepo; className?: s
           size="icon"
           className="size-9 text-muted-foreground"
           aria-label="Dismiss"
-          onClick={() => dismissActivity(repo.path)}
+          onClick={() => dismissActivity(repo.path, machine)}
         >
           <XIcon />
         </Button>

@@ -87,7 +87,7 @@ function OperationRow({ item }: { item: Operation }) {
             variant="secondary"
             className="h-10 px-3.5"
             nativeButton={false}
-            render={<a href={routes.dir(item.openPath)} />}
+            render={<a href={routes.dir(item.openPath, item.machine)} />}
             onClick={() => dismissOperation(item.id)}
           >
             Open the folder

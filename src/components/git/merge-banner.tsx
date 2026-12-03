@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { joinPath } from "@/lib/files/paths";
 import { plural } from "@/lib/git/repos";
 import { useActivity } from "@/lib/git/store";
+import { useMachine } from "@/lib/machines";
 import { routes } from "@/lib/route";
 
 type MergeBannerProps = { repo: GitRepo; merge: GitMergeState };
@@ -15,6 +16,7 @@ type MergeBannerProps = { repo: GitRepo; merge: GitMergeState };
  * Files to be resolved, and the way out.
  */
 export function MergeBanner({ repo, merge }: MergeBannerProps) {
+  const machine = useMachine();
   const ui = useGitUi();
   const activity = useActivity(repo.path);
   const count = merge.conflicts.length;
@@ -52,7 +54,7 @@ export function MergeBanner({ repo, merge }: MergeBannerProps) {
                 className="[contain-intrinsic-size:auto_3rem] [content-visibility:auto]"
               >
                 <a
-                  href={routes.file(joinPath(repo.path, path))}
+                  href={routes.file(joinPath(repo.path, path), null, machine)}
                   className="flex min-h-12 items-center gap-3 px-3 py-1.5 outline-none hover:bg-accent/50 focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
                 >
                   <StatusMark status="conflicted" />

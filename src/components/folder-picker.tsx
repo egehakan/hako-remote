@@ -46,7 +46,8 @@ import { inDisplayOrder } from "@/lib/files/order";
 import { baseName, crumbsFor, isWithin, joinPath, parentOf } from "@/lib/files/paths";
 import { type FsError, refreshListing, toFsError, useListing, useRoots } from "@/lib/files/store";
 import { folderCreateUnsupported, useFolderSupport } from "@/lib/folder-support";
-import { useConnection, useWide, useWorkspace } from "@/lib/hooks";
+import { useConnection, useRelaySnapshot, useWide, useWorkspace } from "@/lib/hooks";
+import { labelOf, MAC, MachineScope, onlineMachines, useMachine } from "@/lib/machines";
 import { tildify } from "@/lib/paths";
 import { useVisibleViewport } from "@/lib/terminal/viewport";
 import { cn } from "@/lib/utils";
@@ -164,7 +165,43 @@ type PickerProps = {
 
 type Row = { entry: FsEntry; path: string };
 
-function Picker({ Title, Description, onAdded }: PickerProps) {
+/**
+ * The machine the folder is added on: the Mac, or any other online machine the owner switches to.
+ * Each machine's directories are its own, so switching starts again at that machine's home.
+ */
+function Picker(props: PickerProps) {
+  const snapshot = useRelaySnapshot();
+  const up = onlineMachines(snapshot);
+  const [picked, setPicked] = useState<string | null>(null);
+  const machine =
+    picked !== null && up.includes(picked) ? picked : up.includes(MAC) ? MAC : (up[0] ?? MAC);
+  const choices = up.length > 1 ? up.map((id) => ({ id, label: labelOf(snapshot, id) })) : null;
+  return (
+    <MachineScope machine={machine}>
+      <PickerBody
+        key={machine}
+        {...props}
+        machine={machine}
+        choices={choices}
+        onMachine={setPicked}
+      />
+    </MachineScope>
+  );
+}
+
+function PickerBody({
+  Title,
+  Description,
+  onAdded,
+  machine,
+  choices,
+  onMachine,
+}: PickerProps & {
+  machine: string;
+  /** The machines to choose from, or null when there is one. */
+  choices: { id: string; label: string }[] | null;
+  onMachine: (machine: string) => void;
+}) {
   useVisibleViewport();
   const { link, agent } = useConnection();
   const online = link === "open" && agent?.online === true;
@@ -187,13 +224,14 @@ function Picker({ Title, Description, onAdded }: PickerProps) {
     const folders = new Map<string, Folder>();
     const inFront = new Set<string>();
     for (const window of windows ?? []) {
+      if (window.machine !== machine) continue;
       for (const folder of window.folders) {
         if (!folders.has(folder.directory)) folders.set(folder.directory, folder);
         if (window.active) inFront.add(folder.directory);
       }
     }
     return { folders, inFront };
-  }, [windows]);
+  }, [windows, machine]);
 
   const { rows, hiddenCount } = useMemo(() => {
     const rows: Row[] = [];
@@ -216,7 +254,7 @@ function Picker({ Title, Description, onAdded }: PickerProps) {
   }, []);
 
   const nameOf = (directory: string) => (directory === home ? "Home" : baseName(directory));
-  const several = (windows?.length ?? 0) > 1;
+  const several = (windows?.filter((window) => window.machine === machine).length ?? 0) > 1;
   // The Mac adds nothing for a directory that is already a folder of the window in front.
   const already = path !== null && inFront.has(path);
   const unsupported = support === "no" || failure?.code === "not_supported";
@@ -226,10 +264,10 @@ function Picker({ Title, Description, onAdded }: PickerProps) {
     setAdding(true);
     setFailure(null);
     try {
-      onAdded(await createFolder(path));
+      onAdded(await createFolder(path, machine));
     } catch (error) {
       const failed = toFsError(error);
-      if (failed.code === "not_supported") folderCreateUnsupported();
+      if (failed.code === "not_supported") folderCreateUnsupported(machine);
       setFailure(failed);
       setAdding(false);
     }
@@ -240,9 +278,26 @@ function Picker({ Title, Description, onAdded }: PickerProps) {
       <header className="flex shrink-0 flex-col gap-1 px-4 pt-4 pr-12 pb-3">
         <Title>New folder</Title>
         <Description>
-          Pick the directory on your Mac it points at.
+          {choices === null
+            ? "Pick the directory on your Mac it points at."
+            : "Pick the machine and the directory on it the folder points at."}
           {several ? " It joins the window in front there." : ""}
         </Description>
+        {choices !== null ? (
+          <div className="mt-2 flex gap-1.5" role="group" aria-label="Machine">
+            {choices.map((choice) => (
+              <Button
+                key={choice.id}
+                size="sm"
+                variant={choice.id === machine ? "default" : "secondary"}
+                aria-pressed={choice.id === machine}
+                onClick={() => onMachine(choice.id)}
+              >
+                {choice.label}
+              </Button>
+            ))}
+          </div>
+        ) : null}
       </header>
 
       {path === null ? (
@@ -609,6 +664,7 @@ type NewDirectoryFormProps = {
 };
 
 function NewDirectoryForm({ parent, entries, onCancel, onMade }: NewDirectoryFormProps) {
+  const machine = useMachine();
   const [name, setName] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -633,20 +689,20 @@ function NewDirectoryForm({ parent, entries, onCancel, onMade }: NewDirectoryFor
     setFailure(null);
     const made = joinPath(parent, check.name);
     try {
-      await relay.request("fs.mkdir", { path: made });
+      await relay.request("fs.mkdir", { path: made }, undefined, machine);
     } catch (error) {
       const failed = toFsError(error);
       if (failed.code === "conflict") {
         // It appeared on the Mac after this list was read.
         setProblem(`“${check.name}” is already here.`);
-        refreshListing(parent);
+        refreshListing(parent, machine);
       } else {
         setFailure(failed);
       }
       setBusy(false);
       return;
     }
-    refreshListing(parent);
+    refreshListing(parent, machine);
     onMade(made);
   };
 

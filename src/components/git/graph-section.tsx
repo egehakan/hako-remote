@@ -26,6 +26,7 @@ import { isUnpublished, plural } from "@/lib/git/repos";
 import { gitPrefs, useActivity, useGitPrefs, useHistorySupport } from "@/lib/git/store";
 import { routes } from "@/lib/route";
 import { cn } from "@/lib/utils";
+import { useMachine } from "@/lib/machines";
 
 type GraphSectionProps = {
   repo: GitRepo;
@@ -306,9 +307,10 @@ type CommitRowProps = {
 
 const CommitRow = memo(
   function CommitRow({ repoPath, commit, row, head, selected, now }: CommitRowProps) {
+    const machine = useMachine();
     return (
       <a
-        href={routes.commit(repoPath, commit.id)}
+        href={routes.commit(repoPath, commit.id, machine)}
         aria-current={selected ? "page" : undefined}
         className={cn(
           // The margin keeps a row that the keyboard reaches clear of the section's sticky header.

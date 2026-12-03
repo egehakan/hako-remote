@@ -1,10 +1,12 @@
 // What the Mac has said about its files: the roots and every directory looked at, kept so that
 // going back shows a list at once while a fresh one is fetched.
 
-import type { ErrorCode, FsListResult, FsRootsResult } from "@shared/protocol";
+import type { ErrorCode, FsListResult, FsRoot, FsRootsResult } from "@shared/protocol";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { relay, RpcFailure } from "@/lib/connection";
-import { useConnection } from "@/lib/hooks";
+import { useConnection, useRelaySnapshot } from "@/lib/hooks";
+import { mergeByMachine } from "@/lib/machine-ids";
+import { MAC, onlineMachines, useMachine } from "@/lib/machines";
 import { setHomeDirectory } from "@/lib/paths";
 
 export type FsError = { code: ErrorCode | "disconnected"; message: string };
@@ -16,11 +18,20 @@ export type Loadable<T> = {
 };
 
 const IDLE: Loadable<never> = { data: null, error: null, loading: false };
-const ROOTS = "roots";
+
+/** A root with the machine it is on. */
+export type MachineRoot = FsRoot & { machine: string };
+/** The roots of every machine that is online, in one list, the Mac's first. */
+export type MergedRoots = { home: string | null; roots: MachineRoot[] };
 
 const cache = new Map<string, Loadable<unknown>>();
 const inFlight = new Map<string, Promise<void>>();
 const listeners = new Set<() => void>();
+let version = 0;
+
+// Keys are `<machine>\0roots` and `<machine>\0:<path>`.
+const rootsKey = (machine: string) => `${machine}\0roots`;
+const listingKey = (machine: string, path: string) => `${machine}\0:${path}`;
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
@@ -29,6 +40,7 @@ function subscribe(listener: () => void): () => void {
 
 function put(key: string, value: Loadable<unknown>): void {
   cache.set(key, value);
+  version++;
   for (const listener of listeners) listener();
 }
 
@@ -42,14 +54,17 @@ function load(key: string): Promise<void> {
   if (running) return running;
   const before = cache.get(key) ?? IDLE;
   put(key, { ...before, loading: true });
-  const request =
-    key === ROOTS
-      ? relay.request<FsRootsResult>("fs.roots")
-      : relay.request<FsListResult>("fs.list", { path: key.slice(1) });
+  const split = key.indexOf("\0");
+  const machine = key.slice(0, split);
+  const what = key.slice(split + 1);
+  const isRoots = what === "roots";
+  const request = isRoots
+    ? relay.request<FsRootsResult>("fs.roots", {}, undefined, machine)
+    : relay.request<FsListResult>("fs.list", { path: what.slice(1) }, undefined, machine);
   const done = request
     .then(
       (data) => {
-        if (key === ROOTS) setHomeDirectory((data as FsRootsResult).home ?? null);
+        if (isRoots) setHomeDirectory((data as FsRootsResult).home ?? null, machine);
         put(key, { data, error: null, loading: false });
       },
       // A list already on screen stays there under the error, which says it may be out of date.
@@ -67,7 +82,7 @@ function useResource<T>(key: string | null): Loadable<T> & { reload: () => void 
     subscribe,
     () => (key === null ? IDLE : (cache.get(key) ?? IDLE)) as Loadable<T>,
   );
-  // Asks when the screen opens and again whenever the Mac comes back.
+  // Asks when the screen opens and again whenever the machine comes back.
   useEffect(() => {
     if (key !== null && online) void load(key);
   }, [key, online]);
@@ -77,26 +92,81 @@ function useResource<T>(key: string | null): Loadable<T> & { reload: () => void 
   return { ...state, reload };
 }
 
+/** The roots of the machine of the screen (`useMachine`). */
 export function useRoots(): Loadable<FsRootsResult> & { reload: () => void } {
-  return useResource<FsRootsResult>(ROOTS);
+  return useResource<FsRootsResult>(rootsKey(useMachine()));
 }
 
+let merged: { version: number; machines: string; value: Loadable<MergedRoots> } | null = null;
+
+function mergedRoots(machines: readonly string[]): Loadable<MergedRoots> {
+  const id = machines.join(",");
+  if (merged && merged.version === version && merged.machines === id) return merged.value;
+  const states = machines.map(
+    (machine) =>
+      [machine, (cache.get(rootsKey(machine)) ?? IDLE) as Loadable<FsRootsResult>] as const,
+  );
+  const answered = states.filter(([, state]) => state.data !== null);
+  const value: Loadable<MergedRoots> = {
+    data:
+      answered.length === 0
+        ? null
+        : {
+            home: states.find(([machine]) => machine === MAC)?.[1].data?.home ?? null,
+            roots: mergeByMachine(
+              machines,
+              new Map(answered.map(([machine, state]) => [machine, state.data!.roots])),
+            ),
+          },
+    // An error stands only while no machine has anything to show, or for the Mac alone.
+    error:
+      answered.length === 0 || machines.length === 1
+        ? (states.find(([, state]) => state.error !== null)?.[1].error ?? null)
+        : null,
+    loading: states.some(([, state]) => state.loading),
+  };
+  merged = { version, machines: id, value };
+  return value;
+}
+
+/**
+ * The roots of every machine that is online, each tagged with its machine, the Mac's first. A
+ * machine that goes offline takes its roots with it; the others stay.
+ */
+export function useAllRoots(): Loadable<MergedRoots> & { reload: () => void } {
+  const snapshot = useRelaySnapshot();
+  const machines = onlineMachines(snapshot);
+  const id = machines.join(",");
+  const state = useSyncExternalStore(subscribe, () => mergedRoots(id === "" ? [] : id.split(",")));
+  useEffect(() => {
+    for (const machine of id === "" ? [] : id.split(",")) void load(rootsKey(machine));
+  }, [id]);
+  const reload = useCallback(() => {
+    for (const machine of id === "" ? [] : id.split(",")) void load(rootsKey(machine));
+  }, [id]);
+  return { ...state, reload };
+}
+
+/** A directory of the machine of the screen. */
 export function useListing(path: string | null): Loadable<FsListResult> & { reload: () => void } {
-  return useResource<FsListResult>(path === null ? null : `:${path}`);
+  const machine = useMachine();
+  return useResource<FsListResult>(path === null ? null : listingKey(machine, path));
 }
 
 /** Reads a directory again if it has been looked at, after something in it was changed from here. */
-export function refreshListing(path: string): void {
-  if (cache.has(`:${path}`)) void load(`:${path}`);
+export function refreshListing(path: string, machine: string = MAC): void {
+  if (cache.has(listingKey(machine, path))) void load(listingKey(machine, path));
 }
 
-// The roots follow the workspace.
-relay.on("workspace.changed", () => {
-  if (cache.has(ROOTS)) void load(ROOTS);
+// A machine's roots follow its workspace.
+relay.on("workspace.changed", (_data, machine) => {
+  if (cache.has(rootsKey(machine))) void load(rootsKey(machine));
 });
 
 export function clearFiles(): void {
   cache.clear();
+  version++;
+  for (const machine of onlineMachines(relay.getSnapshot())) setHomeDirectory(null, machine);
   setHomeDirectory(null);
   for (const listener of listeners) listener();
 }
@@ -107,7 +177,10 @@ export type FilesPrefs = {
   showHidden: boolean;
   /** Soft wrap in the file view; null follows the kind of file (prose wraps, code does not). */
   wrap: boolean | null;
-  /** The last directory visited under each root, by the root's path. */
+  /**
+   * The last directory visited under each root, by the root's path; another machine's roots by
+   * `<machine>:<path>`.
+   */
   last: Record<string, string>;
 };
 

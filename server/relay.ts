@@ -852,8 +852,10 @@ export class Relay {
     }
     const prefix = machineKey(machine.id, "");
     for (const client of this.clients.values()) {
-      for (const key of [...client.terminals]) if (key.startsWith(prefix)) client.terminals.delete(key);
-      for (const key of [...client.browsers]) if (key.startsWith(prefix)) client.browsers.delete(key);
+      for (const key of [...client.terminals])
+        if (key.startsWith(prefix)) client.terminals.delete(key);
+      for (const key of [...client.browsers])
+        if (key.startsWith(prefix)) client.browsers.delete(key);
     }
     machine.subscribers.clear();
     // The machine's browser sessions end with its connection.

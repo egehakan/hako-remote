@@ -3,6 +3,7 @@
 import type { TerminalTheme } from "@shared/protocol";
 import type { ITheme } from "@xterm/xterm";
 import { relay } from "../connection";
+import { MAC, onlineMachines } from "../machines";
 
 export type TerminalLook = {
   colors: ITheme;
@@ -86,7 +87,9 @@ async function load(): Promise<void> {
   if (loading) return;
   loading = true;
   try {
-    look = fromMac(await relay.request<TerminalTheme>("theme.get"));
+    // The Mac's look is the owner's; another machine's is the fallback while the Mac is away.
+    const machine = onlineMachines(relay.getSnapshot())[0] ?? MAC;
+    look = fromMac(await relay.request<TerminalTheme>("theme.get", {}, undefined, machine));
     for (const listener of listeners) listener();
   } catch {
     // An older Hako (`not_supported`) or a lost connection: keep what is shown now.
@@ -97,6 +100,9 @@ async function load(): Promise<void> {
 
 relay.on("agent.status", (data) => {
   if ((data as { online?: boolean }).online && listeners.size > 0) void load();
+});
+relay.on("agents.status", () => {
+  if (look === NEUTRAL && listeners.size > 0) void load();
 });
 
 export const terminalLook = {

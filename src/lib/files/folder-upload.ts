@@ -5,6 +5,7 @@ import { relay } from "@/lib/connection";
 import { describeOperationFailure, trackOperation } from "@/lib/files/operations";
 import { joinPath } from "@/lib/files/paths";
 import { refreshListing } from "@/lib/files/store";
+import { MAC } from "@/lib/machines";
 import { uploadFiles } from "@/lib/transfers/actions";
 
 export type FolderPick = {
@@ -43,26 +44,28 @@ export async function uploadFolder(
   destination: string,
   pick: FolderPick,
   name: string,
+  machine: string = MAC,
 ): Promise<void> {
   const top = joinPath(destination, name);
   const count = pick.directories.length + 1;
   const id = trackOperation.begin(
     "folder-upload",
     `Making ${count === 1 ? "the folder" : `${count} folders`} for “${name}”`,
+    machine,
   );
   try {
-    await relay.request("fs.mkdir", { path: top });
+    await relay.request("fs.mkdir", { path: top }, undefined, machine);
     for (const directory of pick.directories) {
       let path = top;
       for (const part of directory.split("/")) path = joinPath(path, part);
-      await relay.request("fs.mkdir", { path });
+      await relay.request("fs.mkdir", { path }, undefined, machine);
     }
   } catch (error) {
     trackOperation.failed(id, describeOperationFailure(error));
-    refreshListing(destination);
+    refreshListing(destination, machine);
     return;
   }
-  refreshListing(destination);
+  refreshListing(destination, machine);
   trackOperation.done(
     id,
     `Made “${name}”. Its ${pick.files.length.toLocaleString()} ${
@@ -76,6 +79,6 @@ export async function uploadFolder(
   for (const [directory, files] of byDirectory) {
     let path = top;
     for (const part of directory === "" ? [] : directory.split("/")) path = joinPath(path, part);
-    uploadFiles(path, files);
+    uploadFiles(path, files, machine);
   }
 }

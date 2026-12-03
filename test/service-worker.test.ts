@@ -205,3 +205,32 @@ test("the tapped terminal is kept once for a page that asks, and dropped when a 
   sw.message({ type: "hako:taken" });
   assert.deepEqual(sw.message({ type: "hako:pending" }), []);
 });
+
+test("a notification about another machine's terminal opens it on that machine", async () => {
+  const sw = worker();
+  await sw.push({ ...PAYLOAD, machine: "aws", tag: "hako:aws:sess 7/a" });
+  assert.equal(sw.shown[0].options.data.machine, "aws");
+  await sw.click(sw.shown[0].options.data);
+  assert.deepEqual(sw.opened, [`/#/aws/t/${encodeURIComponent("sess 7/a")}`]);
+
+  // The Mac's payload carries no machine and opens the address it always did.
+  const mac = worker();
+  await mac.push(PAYLOAD);
+  assert.equal("machine" in mac.shown[0].options.data, false);
+  await mac.click(mac.shown[0].options.data);
+  assert.deepEqual(mac.opened, [`/#/t/${encodeURIComponent("sess 7/a")}`]);
+});
+
+test("an open window is told the machine of the tapped terminal", async () => {
+  const sw = worker([{ focused: true, visibilityState: "visible" }]);
+  await sw.click({ session_id: "s1", tab_id: "t1", machine: "aws" });
+  assert.deepEqual(sw.clients[0].messages, [
+    { type: "hako:open", target: { session_id: "s1", tab_id: "t1", machine: "aws" } },
+  ]);
+  // A machine id that is not one is dropped, which leaves the Mac.
+  const other = worker([{ focused: true, visibilityState: "visible" }]);
+  await other.click({ session_id: "s1", tab_id: null, machine: "../x" });
+  assert.deepEqual(other.clients[0].messages, [
+    { type: "hako:open", target: { session_id: "s1", tab_id: null } },
+  ]);
+});

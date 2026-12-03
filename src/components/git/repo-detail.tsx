@@ -39,6 +39,7 @@ import { useConnection } from "@/lib/hooks";
 import { tildify } from "@/lib/paths";
 import { routes } from "@/lib/route";
 import { cn } from "@/lib/utils";
+import { useMachine } from "@/lib/machines";
 
 type RepoDetailProps = {
   repoPath: string;
@@ -53,6 +54,7 @@ type RepoDetailProps = {
  * under the thumb.
  */
 export function RepoDetail({ repoPath, selectedFile, selectedCommit }: RepoDetailProps) {
+  const machine = useMachine();
   const { link, agent } = useConnection();
   const offline = link === "open" && agent?.online === false;
   const { data, error, loading, reload } = useRepoStatus(repoPath);
@@ -118,7 +120,7 @@ export function RepoDetail({ repoPath, selectedFile, selectedCommit }: RepoDetai
           className="size-11"
           aria-label="Refresh"
           disabled={loading || offline}
-          onClick={() => refreshRepo(repoPath)}
+          onClick={() => refreshRepo(repoPath, machine)}
         >
           <RefreshCwIcon className={cn(loading && "motion-safe:animate-spin")} />
         </Button>
@@ -200,7 +202,7 @@ export function RepoDetail({ repoPath, selectedFile, selectedCommit }: RepoDetai
                   {files.map((file) => (
                     <FileRow
                       key={file.path}
-                      href={routes.diff(repo.path, file.path)}
+                      href={routes.diff(repo.path, file.path, machine)}
                       file={file}
                       selected={file.path === selectedFile}
                     />

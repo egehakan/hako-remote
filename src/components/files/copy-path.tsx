@@ -12,6 +12,7 @@ import {
 import { copyNotices, copyText } from "@/lib/clipboard";
 import { relativePathFor, shortenMiddle } from "@/lib/files/copy-path";
 import { useRoots } from "@/lib/files/store";
+import { useMachine } from "@/lib/machines";
 import { homeDirectory, tildify } from "@/lib/paths";
 
 export const COPY_PATH_LABEL = "Copy path";
@@ -20,11 +21,12 @@ export const COPY_RELATIVE_PATH_LABEL = "Copy relative path";
 /** Copies a path, whole or relative to its root, from a tap. */
 export function usePathCopy() {
   const { data } = useRoots();
+  const machine = useMachine();
   const roots = data?.roots ?? [];
   return {
     copyPath: (path: string) => copyText(path),
     copyRelativePath: (path: string) =>
-      copyText(relativePathFor(path, roots, data?.home ?? homeDirectory())),
+      copyText(relativePathFor(path, roots, data?.home ?? homeDirectory(machine))),
   };
 }
 

@@ -150,7 +150,12 @@ test("a second agent of a machine replaces only that machine's agent", () => {
   assert.equal(aws.closedWith, 4001);
   assert.equal(mac.closedWith, null);
   // The Mac's request is still waiting for the Mac.
-  answer(relay, mac, mac.json.find((frame) => frame.method === "workspace.list")!, { ok: 1 });
+  answer(
+    relay,
+    mac,
+    mac.json.find((frame) => frame.method === "workspace.list")!,
+    { ok: 1 },
+  );
   assert.equal(client.socket.last().id, "1");
   assert.equal(client.socket.last().ok, true);
   // The legacy status never moved, since the Mac stayed.
@@ -303,7 +308,12 @@ test("terminal subscriptions are kept per machine, even for the same session id"
     machine: "aws",
   });
   answer(relay, aws, aws.last(), { cols: 80, rows: 24, seq: 0, snapshot: "" });
-  send(relay, b.id, { t: "req", id: "s", method: "term.subscribe", params: { session_id: "same" } });
+  send(relay, b.id, {
+    t: "req",
+    id: "s",
+    method: "term.subscribe",
+    params: { session_id: "same" },
+  });
   answer(relay, mac, mac.last(), { cols: 80, rows: 24, seq: 0, snapshot: "" });
 
   const fromAws = encodeOutputFrame("same", 0, new Uint8Array([97]));
@@ -315,7 +325,11 @@ test("terminal subscriptions are kept per machine, even for the same session id"
 
   relay.handleAgentMessage(
     aws,
-    JSON.stringify({ t: "evt", event: "term.size", data: { session_id: "same", cols: 1, rows: 1 } }),
+    JSON.stringify({
+      t: "evt",
+      event: "term.size",
+      data: { session_id: "same", cols: 1, rows: 1 },
+    }),
   );
   assert.equal(a.socket.last().event, "term.size");
   assert.equal(a.socket.last().machine, "aws");

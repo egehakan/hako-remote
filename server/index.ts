@@ -88,7 +88,9 @@ server.listen(config.port, () => {
     ? `, previews under *.${config.previews.domain}`
     : ", previews off (no preview domain)";
   log(`listening on port ${config.port}, serving ${config.origins.join(", ")}${where}`);
-  log(`machines: ${config.machines.map((machine) => `${machine.id} (${machine.label})`).join(", ")}`);
+  log(
+    `machines: ${config.machines.map((machine) => `${machine.id} (${machine.label})`).join(", ")}`,
+  );
 });
 
 const pruneTimer = setInterval(() => {

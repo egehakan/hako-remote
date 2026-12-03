@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/empty";
 import { formatSize } from "@/lib/files/format";
 import type { PreviewKind } from "@/lib/files/preview";
+import { useMachine } from "@/lib/machines";
 import { LARGE_DOWNLOAD_BYTES } from "@/lib/transfers/actions";
 import { describeTransferFailure, fraction, progressLabel } from "@/lib/transfers/describe";
 import { transfers, useTransfers, useTransferSupport } from "@/lib/transfers/store";
@@ -39,7 +40,8 @@ export default function DocumentPreview({
   kind,
   fallback,
 }: DocumentPreviewProps) {
-  const group = `preview:${path}`;
+  const machine = useMachine();
+  const group = `preview:${machine}:${path}`;
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
   const items = useTransfers(group);
   const item = items[0] ?? null;
@@ -49,9 +51,9 @@ export default function DocumentPreview({
   const [started, setStarted] = useState(size <= LARGE_DOWNLOAD_BYTES);
   useEffect(() => {
     if (!started) return;
-    transfers.addDownload({ group, path, name, size });
+    transfers.addDownload({ group, machine, path, name, size });
     return () => transfers.drop(group);
-  }, [started, group, path, name, size]);
+  }, [started, group, machine, path, name, size]);
 
   // The file becomes the one block of bytes the preview reads, and the queue lets go of its copy.
   const done = item?.state === "done" ? item.downloaded : null;

@@ -6,6 +6,7 @@ import { TRANSFER_CHUNK_BYTES, TRANSFER_MAX_BYTES } from "@shared/transfers";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { relay, RpcFailure } from "@/lib/connection";
 import { useConnection } from "@/lib/hooks";
+import { isOnline, MAC, useMachine } from "@/lib/machines";
 import type { TransferLimits, UploadSource } from "./engine";
 import { type Transfer, TransferQueue } from "./queue";
 
@@ -23,30 +24,32 @@ const DEFAULT_LIMITS: TransferLimits = {
   chunkBytes: TRANSFER_CHUNK_BYTES,
 };
 
-let support: TransferSupport = { state: "unknown", limits: DEFAULT_LIMITS };
-let probing = false;
+const UNKNOWN: TransferSupport = { state: "unknown", limits: DEFAULT_LIMITS };
+
+/** What each machine has said about moving files. */
+const support = new Map<string, TransferSupport>();
+const probing = new Set<string>();
 const supportListeners = new Set<() => void>();
 
-function setSupport(next: TransferSupport): void {
-  support = next;
+const supportOf = (machine: string): TransferSupport => support.get(machine) ?? UNKNOWN;
+
+function setSupport(machine: string, next: TransferSupport): void {
+  support.set(machine, next);
   for (const listener of supportListeners) listener();
 }
 
-const isUp = () => {
-  const { link, agent } = relay.getSnapshot();
-  return link === "open" && agent?.online === true;
-};
+const isUp = (machine: string) => isOnline(relay.getSnapshot(), machine);
 
-/** Asks the Mac once whether it moves files, and within which limits. */
-function probe(): void {
-  if (probing || support.state !== "unknown" || !isUp()) return;
-  probing = true;
+/** Asks a machine once whether it moves files, and within which limits. */
+function probe(machine: string): void {
+  if (probing.has(machine) || supportOf(machine).state !== "unknown" || !isUp(machine)) return;
+  probing.add(machine);
   relay
-    .request<FsTransferInfo>("fs.transfer_info")
+    .request<FsTransferInfo>("fs.transfer_info", {}, undefined, machine)
     .then(
       (info) => {
         const sane = (value: unknown) => typeof value === "number" && value >= 1;
-        setSupport({
+        setSupport(machine, {
           state: "yes",
           limits: {
             maxBytes: sane(info?.max_bytes) ? info.max_bytes : TRANSFER_MAX_BYTES,
@@ -59,23 +62,25 @@ function probe(): void {
       (error) => {
         // Any other failure says nothing about the app's age, and is asked again later.
         if (error instanceof RpcFailure && error.code === "not_supported") {
-          setSupport({ state: "no", limits: DEFAULT_LIMITS });
+          setSupport(machine, { state: "no", limits: DEFAULT_LIMITS });
         }
       },
     )
     .finally(() => {
-      probing = false;
+      probing.delete(machine);
     });
 }
 
-// Another Hako may be on the other end after the Mac has been away.
-let wasUp = isUp();
+// Another app may be on the other end after a machine has been away.
+const wasUp = new Map<string, boolean>();
 relay.subscribe(() => {
-  const up = isUp();
-  if (up === wasUp) return;
-  wasUp = up;
-  if (!up && support.state !== "unknown") setSupport({ state: "unknown", limits: DEFAULT_LIMITS });
-  if (up && supportListeners.size > 0) probe();
+  for (const machine of new Set([MAC, ...support.keys(), ...wasUp.keys()])) {
+    const up = isUp(machine);
+    if (up === (wasUp.get(machine) ?? false)) continue;
+    wasUp.set(machine, up);
+    if (!up && supportOf(machine).state !== "unknown") setSupport(machine, UNKNOWN);
+    if (up && supportListeners.size > 0) probe(machine);
+  }
 });
 
 function subscribeSupport(listener: () => void): () => void {
@@ -83,18 +88,22 @@ function subscribeSupport(listener: () => void): () => void {
   return () => supportListeners.delete(listener);
 }
 
-/** What the Mac has said about moving files. Asks, the first time a screen wants to know. */
+/**
+ * What the machine of the screen has said about moving files. Asks, the first time a screen wants
+ * to know.
+ */
 export function useTransferSupport(): TransferSupport {
+  const machine = useMachine();
   const { link, agent } = useConnection();
   const online = link === "open" && agent?.online === true;
-  const current = useSyncExternalStore(subscribeSupport, () => support);
+  const current = useSyncExternalStore(subscribeSupport, () => supportOf(machine));
   useEffect(() => {
-    if (online) probe();
-  }, [online, current.state]);
+    if (online) probe(machine);
+  }, [online, current.state, machine]);
   return current;
 }
 
-function waitForMac(signal: AbortSignal): Promise<void> {
+function waitForMac(signal: AbortSignal, machine: string): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
       reject(new Error("cancelled"));
@@ -107,17 +116,19 @@ function waitForMac(signal: AbortSignal): Promise<void> {
     };
     const onAbort = () => done(() => reject(new Error("cancelled")));
     const stop = relay.subscribe(() => {
-      if (isUp()) done(resolve);
+      if (isUp(machine)) done(resolve);
     });
     signal.addEventListener("abort", onAbort, { once: true });
-    if (isUp()) done(resolve);
+    if (isUp(machine)) done(resolve);
   });
 }
 
 export const transfers = new TransferQueue({
   rpc: (method, params, timeoutMs) => relay.request(method, params, timeoutMs),
+  rpcFor: (machine) => (method, params, timeoutMs) =>
+    relay.request(method, params, timeoutMs, machine),
   waitForMac,
-  limits: () => support.limits,
+  limits: (machine) => supportOf(machine).limits,
 });
 
 /** The group of everything started from Files. A terminal's attachments have a group each. */
@@ -142,5 +153,6 @@ export function sourceOf(blob: Blob): UploadSource {
 
 export function clearTransfers(): void {
   for (const item of transfers.getSnapshot()) transfers.drop(item.group);
-  setSupport({ state: "unknown", limits: DEFAULT_LIMITS });
+  support.clear();
+  for (const listener of supportListeners) listener();
 }

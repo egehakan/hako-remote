@@ -34,6 +34,13 @@ function text(value) {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
+/** A machine id other than the Mac's, or null. */
+function machineId(value) {
+  return typeof value === "string" && /^[a-z0-9-]{1,32}$/.test(value) && value !== "mac"
+    ? value
+    : null;
+}
+
 self.addEventListener("push", (event) => {
   const payload = readPayload(event);
   // Every push ends in a notification, even one this worker cannot read: an iPhone withdraws the
@@ -50,6 +57,8 @@ self.addEventListener("push", (event) => {
       session_id: payload ? text(payload.session_id) : null,
       tab_id: payload ? text(payload.tab_id) : null,
       ...(payload && text(payload.preview_id) ? { preview_id: text(payload.preview_id) } : {}),
+      // Left out for the Mac; set for a terminal on another machine.
+      ...(payload && machineId(payload.machine) ? { machine: payload.machine } : {}),
     },
   };
   event.waitUntil(self.registration.showNotification(title, options));
@@ -60,7 +69,9 @@ function targetOf(notification) {
   const previewId = text(data.preview_id);
   if (previewId !== null && /^[a-z0-9-]{1,40}$/.test(previewId)) return { preview_id: previewId };
   const sessionId = text(data.session_id);
-  return sessionId === null ? null : { session_id: sessionId, tab_id: text(data.tab_id) };
+  if (sessionId === null) return null;
+  const machine = machineId(data.machine);
+  return { session_id: sessionId, tab_id: text(data.tab_id), ...(machine ? { machine } : {}) };
 }
 
 /**
@@ -90,7 +101,7 @@ async function openApp(target) {
       ? "/"
       : target.preview_id
         ? `/#/p/${target.preview_id}`
-        : `/#/t/${encodeURIComponent(target.session_id)}`;
+        : `/#${target.machine ? `/${target.machine}` : ""}/t/${encodeURIComponent(target.session_id)}`;
   await self.clients.openWindow(address);
 }
 

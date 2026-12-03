@@ -31,6 +31,8 @@ export type TransferState =
 export type Transfer = {
   id: number;
   group: string;
+  /** The machine the file is on, or goes to; fixed when the transfer is asked for. */
+  machine: string;
   direction: "download" | "upload";
   name: string;
   /** In bytes; null for a download until its first piece has said. */
@@ -49,6 +51,7 @@ export type Transfer = {
 export type ConflictAnswer = "replace" | "rename" | "cancel";
 
 type Job = {
+  machine: string;
   work: { kind: "download"; path: string } | { kind: "upload"; request: UploadRequest };
   onDone: ((transfer: Transfer) => void) | undefined;
   controller: AbortController | null;
@@ -56,12 +59,19 @@ type Job = {
 
 export type QueueDeps = {
   rpc: Rpc;
-  waitForMac: TransferHooks["waitForMac"];
-  limits: () => TransferLimits;
+  /** The requests of one machine, when there are several; `rpc` serves every machine without. */
+  rpcFor?: (machine: string) => Rpc;
+  /** Resolves once `machine` can be asked again, and rejects when `signal` aborts first. */
+  waitForMac: (signal: AbortSignal, machine: string) => Promise<void>;
+  limits: (machine: string) => TransferLimits;
 };
+
+/** The machine a transfer is for when the order names none. */
+const DEFAULT_MACHINE = "mac";
 
 type DownloadOrder = {
   group: string;
+  machine?: string;
   path: string;
   name: string;
   /** What the folder's listing said, when there was one to say it. */
@@ -73,6 +83,7 @@ type DownloadOrder = {
 
 type UploadOrder = {
   group: string;
+  machine?: string;
   source: UploadSource;
   destination: UploadDestination;
   name: string;
@@ -105,9 +116,15 @@ export class TransferQueue {
 
   addDownload(order: DownloadOrder): number {
     const size = order.size ?? null;
+    const machine = order.machine ?? DEFAULT_MACHINE;
     return this.add(
-      { group: order.group, direction: "download", name: order.name, total: size },
-      { work: { kind: "download", path: order.path }, onDone: order.onDone, controller: null },
+      { group: order.group, machine, direction: "download", name: order.name, total: size },
+      {
+        machine,
+        work: { kind: "download", path: order.path },
+        onDone: order.onDone,
+        controller: null,
+      },
       size,
       order.askFirst === true,
     );
@@ -120,9 +137,16 @@ export class TransferQueue {
       name: order.name,
       onConflict: "fail",
     };
+    const machine = order.machine ?? DEFAULT_MACHINE;
     return this.add(
-      { group: order.group, direction: "upload", name: order.name, total: order.source.size },
-      { work: { kind: "upload", request }, onDone: order.onDone, controller: null },
+      {
+        group: order.group,
+        machine,
+        direction: "upload",
+        name: order.name,
+        total: order.source.size,
+      },
+      { machine, work: { kind: "upload", request }, onDone: order.onDone, controller: null },
       order.source.size,
     );
   }
@@ -188,13 +212,13 @@ export class TransferQueue {
   }
 
   private add(
-    described: Pick<Transfer, "group" | "direction" | "name" | "total">,
+    described: Pick<Transfer, "group" | "machine" | "direction" | "name" | "total">,
     job: Job,
     size: number | null,
     askFirst = false,
   ): number {
     const id = this.nextId++;
-    const { maxBytes } = this.deps.limits();
+    const { maxBytes } = this.deps.limits(described.machine);
     // A file that is too large is told so before a byte of it is sent, or asked for.
     const tooLarge = size !== null && size > maxBytes;
     this.jobs.set(id, job);
@@ -232,10 +256,10 @@ export class TransferQueue {
     /** A transfer that was cancelled or dismissed has nothing more to say. */
     const active = () => !controller.signal.aborted && this.get(id) !== null;
     const hooks: TransferHooks = {
-      rpc: this.deps.rpc,
-      limits: this.deps.limits(),
+      rpc: this.deps.rpcFor ? this.deps.rpcFor(job.machine) : this.deps.rpc,
+      limits: this.deps.limits(job.machine),
       signal: controller.signal,
-      waitForMac: this.deps.waitForMac,
+      waitForMac: (signal) => this.deps.waitForMac(signal, job.machine),
       onProgress: (moved, total) => {
         if (active()) this.update(id, { moved, total });
       },

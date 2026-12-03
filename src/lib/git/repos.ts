@@ -2,7 +2,11 @@
 
 import type { GitFile, GitFileState, GitRepo } from "../../../shared/protocol.ts";
 
-export type RepoGroup = { id: "changed" | "sync" | "quiet"; title: string; repos: GitRepo[] };
+export type RepoGroup<R extends GitRepo = GitRepo> = {
+  id: "changed" | "sync" | "quiet";
+  title: string;
+  repos: R[];
+};
 
 /** True for a repository with something to commit, or stopped in the middle of a merge or the like. */
 export function hasWork(repo: GitRepo): boolean {
@@ -31,11 +35,11 @@ const NAMES = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" 
  * The repositories that match what was typed, those that need the owner first. `folderNames` gives
  * each folder's name by its directory, so a repository can be found by the folder it is in.
  */
-export function groupRepos(
-  repos: readonly GitRepo[],
+export function groupRepos<R extends GitRepo>(
+  repos: readonly R[],
   needle: string,
   folderNames: ReadonlyMap<string, string> = new Map(),
-): RepoGroup[] {
+): RepoGroup<R>[] {
   const wanted = needle.trim().toLowerCase();
   const matching =
     wanted === ""

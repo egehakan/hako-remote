@@ -5,64 +5,75 @@ import type { BrowserViewport } from "@shared/browser";
 import { useEffect, useSyncExternalStore } from "react";
 import { relay, RpcFailure } from "@/lib/connection";
 import { useConnection } from "@/lib/hooks";
+import { isOnline, MAC, useMachine } from "@/lib/machines";
 import { fitSize, type ViewChoice, viewportSize } from "@/lib/previews/viewports";
 import { isTouchDevice } from "@/lib/terminal/prefs";
 
 export type MacBrowserSupport = "unknown" | "yes" | "no";
 
-let support: MacBrowserSupport = "unknown";
-let probing = false;
+/** What each machine has said; only the Mac has a browser so far, the others say `not_supported`. */
+const support = new Map<string, MacBrowserSupport>();
+const probing = new Set<string>();
 const listeners = new Set<() => void>();
+const get = (machine: string): MacBrowserSupport => support.get(machine) ?? "unknown";
 
-function setSupport(next: MacBrowserSupport): void {
-  if (next === support) return;
-  support = next;
+function setSupport(machine: string, next: MacBrowserSupport): void {
+  if (next === get(machine)) return;
+  support.set(machine, next);
   for (const listener of listeners) listener();
 }
 
-const isUp = () => {
-  const { link, agent } = relay.getSnapshot();
-  return link === "open" && agent?.online === true;
-};
-
 /** `browser.open` with an address that is not one: `bad_request` from an app that has it. */
-function probe(): void {
-  if (probing || support !== "unknown" || !isUp()) return;
-  probing = true;
+function probe(machine: string): void {
+  if (probing.has(machine) || get(machine) !== "unknown") return;
+  if (!isOnline(relay.getSnapshot(), machine)) return;
+  probing.add(machine);
   relay
-    .request("browser.open", {
-      url: "?",
-      viewport: { width: 400, height: 400, scale: 1, mobile: false, touch: false },
-    })
+    .request(
+      "browser.open",
+      {
+        url: "?",
+        viewport: { width: 400, height: 400, scale: 1, mobile: false, touch: false },
+      },
+      undefined,
+      machine,
+    )
     .then(
-      // An answer at all is a Mac browser, if one that took "?" as an address: close what it opened.
+      // An answer at all is a browser, if one that took "?" as an address: close what it opened.
       (result) => {
         const bid = (result as { bid?: unknown } | null)?.bid;
-        if (typeof bid === "number") void relay.request("browser.close", { bid }).catch(() => {});
-        setSupport("yes");
+        if (typeof bid === "number") {
+          void relay.request("browser.close", { bid }, undefined, machine).catch(() => {});
+        }
+        setSupport(machine, "yes");
       },
       (error: unknown) => {
         if (!(error instanceof RpcFailure)) return;
-        if (error.code === "not_supported") setSupport("no");
-        else if (error.code === "bad_request") setSupport("yes");
+        if (error.code === "not_supported") setSupport(machine, "no");
+        else if (error.code === "bad_request") setSupport(machine, "yes");
       },
     )
     .finally(() => {
-      probing = false;
+      probing.delete(machine);
     });
 }
 
-let wasUp = isUp();
+const wasUp = new Map<string, boolean>();
 relay.subscribe(() => {
-  const up = isUp();
-  if (up === wasUp) return;
-  wasUp = up;
-  // Another Hako may answer once the Mac is back.
-  if (!up) setSupport("unknown");
-  else if (listeners.size > 0) probe();
+  const snapshot = relay.getSnapshot();
+  for (const machine of new Set([...support.keys(), ...wasUp.keys(), MAC])) {
+    const up = isOnline(snapshot, machine);
+    if (up === (wasUp.get(machine) ?? false)) continue;
+    wasUp.set(machine, up);
+    // Another app may answer once the machine is back.
+    if (!up) setSupport(machine, "unknown");
+    else if (listeners.size > 0) probe(machine);
+  }
 });
 
+/** Whether the machine of the screen (`useMachine`) has a browser to show previews in. */
 export function useMacBrowserSupport(): MacBrowserSupport {
+  const machine = useMachine();
   const { link, agent } = useConnection();
   const online = link === "open" && agent?.online === true;
   const current = useSyncExternalStore(
@@ -70,17 +81,17 @@ export function useMacBrowserSupport(): MacBrowserSupport {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    () => support,
+    () => get(machine),
   );
   useEffect(() => {
-    if (online) probe();
-  }, [online, current]);
+    if (online) probe(machine);
+  }, [online, current, machine]);
   return current;
 }
 
 /** Records what a session learned the hard way, so the next screen does not ask again. */
-export function noteMacBrowserSupport(value: "yes" | "no"): void {
-  setSupport(value);
+export function noteMacBrowserSupport(value: "yes" | "no", machine: string = MAC): void {
+  setSupport(machine, value);
 }
 
 // The browser a preview is shown in

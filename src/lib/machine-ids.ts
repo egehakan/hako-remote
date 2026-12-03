@@ -108,15 +108,3 @@ export function splitMachinePath(path: string): { machine: string | null; rest: 
 export function routeBase(machine: string): string {
   return machine === DEFAULT_MACHINE ? "#" : `#/${machine}`;
 }
-
-/** Where a tapped notification goes: its terminal or preview, on its machine. */
-export function notificationAddress(target: {
-  session_id?: string | null;
-  preview_id?: string | null;
-  machine?: string | null;
-}): string {
-  if (target.preview_id) return `/#/p/${target.preview_id}`;
-  if (!target.session_id) return "/";
-  const machine = target.machine ?? DEFAULT_MACHINE;
-  return `/${routeBase(machine)}/t/${encodeURIComponent(target.session_id)}`;
-}

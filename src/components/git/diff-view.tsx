@@ -42,6 +42,7 @@ import {
 import { useConnection, useWide } from "@/lib/hooks";
 import { routes } from "@/lib/route";
 import { cn } from "@/lib/utils";
+import { useMachine } from "@/lib/machines";
 
 type Loaded =
   | { state: "loading" }
@@ -61,6 +62,7 @@ type DiffViewProps = {
 /** One changed file against the last commit, or what one commit changed in it. */
 export default function DiffView({ repoPath, filePath, commit = null }: DiffViewProps) {
   const ui = useGitUi();
+  const machine = useMachine();
   const wide = useWide();
   const { link, agent } = useConnection();
   const online = link === "open" && agent?.online === true;
@@ -87,7 +89,7 @@ export default function DiffView({ repoPath, filePath, commit = null }: DiffView
     let cancelled = false;
     const params: GitDiffParams = { repo: repoPath, path: filePath, old_path: oldPath };
     if (commit !== null) params.commit = commit;
-    relay.request<GitDiffResult>("git.diff", params).then(
+    relay.request<GitDiffResult>("git.diff", params, undefined, machine).then(
       (result) => {
         if (!cancelled) setLoaded({ state: "ready", result });
       },
@@ -102,7 +104,7 @@ export default function DiffView({ repoPath, filePath, commit = null }: DiffView
     return () => {
       cancelled = true;
     };
-  }, [online, statusKnown, repoPath, filePath, oldPath, commit, epoch]);
+  }, [online, statusKnown, machine, repoPath, filePath, oldPath, commit, epoch]);
 
   const cut = filePath.lastIndexOf("/");
   const name = filePath.slice(cut + 1);
@@ -110,9 +112,12 @@ export default function DiffView({ repoPath, filePath, commit = null }: DiffView
   const previous = files && index > 0 ? files[index - 1] : null;
   const next = files && index !== -1 && index < files.length - 1 ? files[index + 1] : null;
   const gone = commit === null && files !== null && file === null && !status.loading;
-  const back = commit === null ? routes.repo(repoPath) : routes.commit(repoPath, commit);
+  const back =
+    commit === null ? routes.repo(repoPath, machine) : routes.commit(repoPath, commit, machine);
   const linkTo = (path: string) =>
-    commit === null ? routes.diff(repoPath, path) : routes.commitFile(repoPath, commit, path);
+    commit === null
+      ? routes.diff(repoPath, path, machine)
+      : routes.commitFile(repoPath, commit, path, machine);
   const busy = activity?.state === "running";
   const text = loaded.state === "ready" && loaded.result.kind === "text" ? loaded.result : null;
 
@@ -159,7 +164,7 @@ export default function DiffView({ repoPath, filePath, commit = null }: DiffView
               aria-label="Open this file in Files"
               disabled={file?.status === "deleted" || gone}
               nativeButton={false}
-              render={<a href={routes.file(joinPath(repoPath, filePath))} />}
+              render={<a href={routes.file(joinPath(repoPath, filePath), null, machine)} />}
             >
               <FileTextIcon />
             </Button>

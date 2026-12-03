@@ -1,6 +1,7 @@
 // What the Files screens ask of the transfer queue.
 
 import { refreshListing } from "@/lib/files/store";
+import { MAC } from "@/lib/machines";
 import { deliver, fileFrom } from "./deliver";
 import { FILES_GROUP, sourceOf, transfers } from "./store";
 
@@ -19,10 +20,18 @@ export async function handOver(id: number): Promise<void> {
 /** Downloads larger than this wait for the owner to see their size and say yes. */
 export const LARGE_DOWNLOAD_BYTES = 50 * 1024 * 1024;
 
-/** Fetches a file from the Mac and hands it to this device. `size` is what the listing said. */
-export function saveToDevice(path: string, name: string, size: number | null): void {
+/**
+ * Fetches a file from a machine and hands it to this device. `size` is what the listing said.
+ */
+export function saveToDevice(
+  path: string,
+  name: string,
+  size: number | null,
+  machine: string = MAC,
+): void {
   transfers.addDownload({
     group: FILES_GROUP,
+    machine,
     path,
     name,
     size,
@@ -31,15 +40,20 @@ export function saveToDevice(path: string, name: string, size: number | null): v
   });
 }
 
-/** Sends picked files into a directory on the Mac, exactly as they are. */
-export function uploadFiles(directory: string, files: readonly File[]): void {
+/** Sends picked files into a directory of a machine, exactly as they are. */
+export function uploadFiles(
+  directory: string,
+  files: readonly File[],
+  machine: string = MAC,
+): void {
   for (const file of files) {
     transfers.addUpload({
       group: FILES_GROUP,
+      machine,
       source: sourceOf(file),
       destination: { kind: "dir", path: directory },
       name: file.name,
-      onDone: () => refreshListing(directory),
+      onDone: () => refreshListing(directory, machine),
     });
   }
 }

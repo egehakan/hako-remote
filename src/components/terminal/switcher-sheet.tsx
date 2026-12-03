@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/sheet";
 import { tildify } from "@/lib/paths";
 import { routes } from "@/lib/route";
+import { MachineTag } from "@/components/machine-tag";
 import { cn } from "@/lib/utils";
 import type { TerminalLocation } from "@/lib/workspace";
 
@@ -74,7 +75,7 @@ export function SwitcherSheet({
                           />
                         ) : null}
                         <a
-                          href={routes.terminal(terminal.sessionId)}
+                          href={routes.terminal(terminal.sessionId, terminal.window.machine)}
                           aria-current={current ? "page" : undefined}
                           className={cn(
                             "flex min-h-14 w-full items-center gap-3 px-4 py-2 text-left outline-none hover:bg-accent/50 focus-visible:bg-accent",
@@ -97,6 +98,7 @@ export function SwitcherSheet({
                               <span className="truncate text-[0.9375rem] leading-5 font-medium">
                                 {terminal.tab.title}
                               </span>
+                              <MachineTag machine={terminal.window.machine} />
                               {terminal.pane.agent ? (
                                 <AgentBadge agent={terminal.pane.agent} />
                               ) : null}

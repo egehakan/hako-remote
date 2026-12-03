@@ -21,6 +21,7 @@ import { NEEDS_NEWER_HAKO } from "@/lib/errors";
 import { branchLabel, isUnpublished, plural } from "@/lib/git/repos";
 import { useActivity, useHistorySupport, useRepo } from "@/lib/git/store";
 import { tildify } from "@/lib/paths";
+import { useMachine } from "@/lib/machines";
 import { navigate, routes } from "@/lib/route";
 import { cn } from "@/lib/utils";
 
@@ -70,6 +71,7 @@ function Item({ icon: Icon, label, detail, destructive, disabled, onSelect }: It
 
 /** Everything that can be done to one repository, the rare and the dangerous included. */
 export function MoreSheet({ repoPath, open, onOpenChange }: MoreSheetProps) {
+  const machine = useMachine();
   const ui = useGitUi();
   const repo = useRepo(repoPath);
   const activity = useActivity(repoPath);
@@ -165,7 +167,7 @@ export function MoreSheet({ repoPath, open, onOpenChange }: MoreSheetProps) {
               label="Open in Files"
               onSelect={() => {
                 close();
-                navigate(routes.dir(repo.path));
+                navigate(routes.dir(repo.path, machine));
               }}
             />
             <Item
