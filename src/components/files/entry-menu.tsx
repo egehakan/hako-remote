@@ -33,6 +33,7 @@ import { downloadFolder, extractHere, useOpsSupport } from "@/lib/files/operatio
 import { parentOf } from "@/lib/files/paths";
 import { isZip } from "@/lib/files/preview";
 import { useConnection } from "@/lib/hooks";
+import { useMachine } from "@/lib/machines";
 import { tildify } from "@/lib/paths";
 import { saveToDevice } from "@/lib/transfers/actions";
 import { useTransferSupport } from "@/lib/transfers/store";
@@ -101,6 +102,7 @@ function MenuBody({
   onPaste,
 }: EntryMenuHandlers & { target: MenuTarget; close: () => void }) {
   const ops = useOpsSupport();
+  const machine = useMachine();
   const { link, agent } = useConnection();
   const online = link === "open" && agent?.online === true;
   const transfers = useTransferSupport();
@@ -129,7 +131,7 @@ function MenuBody({
                 : `Zipped on your Mac, up to ${formatSize(transfers.limits.maxBytes)}`)
             }
             disabled={opsOff || transfers.state === "no"}
-            onClick={run(() => void downloadFolder(target.path, skipHeavy))}
+            onClick={run(() => void downloadFolder(target.path, skipHeavy, machine))}
           />
           <label
             htmlFor={switchId}
@@ -148,7 +150,7 @@ function MenuBody({
             label={SAVE_LABEL}
             detail={saving.reason ?? formatSize(target.size)}
             disabled={!saving.possible}
-            onClick={run(() => saveToDevice(target.path, target.name, target.size))}
+            onClick={run(() => saveToDevice(target.path, target.name, target.size, machine))}
           />
           {isZip(target.name) ? (
             <Action
@@ -156,7 +158,9 @@ function MenuBody({
               label="Extract here"
               detail={opsReason ?? "Into a new folder beside it"}
               disabled={opsOff}
-              onClick={run(() => void extractHere(target.path, parentOf(target.path) ?? "/"))}
+              onClick={run(
+                () => void extractHere(target.path, parentOf(target.path) ?? "/", machine),
+              )}
             />
           ) : null}
         </>

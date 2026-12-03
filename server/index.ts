@@ -40,7 +40,11 @@ const notifyGate: NotifyGate = new NotifyGate({
   },
   log,
 });
-const relay = new Relay({ log, onNotify: (data) => notifyGate.accept(data) });
+const relay = new Relay({
+  log,
+  onNotify: (data, machine) => notifyGate.accept(data, machine),
+  machines: config.machines,
+});
 
 if (await users.ensure(config.ownerEmail, config.initialPassword)) {
   log("created the owner account from HAKO_OWNER_EMAIL and HAKO_INITIAL_PASSWORD");
@@ -84,6 +88,9 @@ server.listen(config.port, () => {
     ? `, previews under *.${config.previews.domain}`
     : ", previews off (no preview domain)";
   log(`listening on port ${config.port}, serving ${config.origins.join(", ")}${where}`);
+  log(
+    `machines: ${config.machines.map((machine) => `${machine.id} (${machine.label})`).join(", ")}`,
+  );
 });
 
 const pruneTimer = setInterval(() => {
@@ -95,7 +102,7 @@ pruneTimer.unref();
 
 function shutdown(): void {
   log("shutting down");
-  relay.streams.dispose();
+  relay.dispose();
   server.close(() => {
     db.close();
     process.exit(0);

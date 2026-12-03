@@ -1,4 +1,4 @@
-// A repository's history as the Mac lists it, a page at a time, laid out as a graph while it comes
+// A repository's history as its machine lists it, a page at a time, laid out as a graph while it comes
 // in. What was loaded is kept, so going back to a repository shows its graph at once while it is
 // read again.
 
@@ -14,7 +14,8 @@ import {
   toGitError,
   useEpoch,
 } from "@/lib/git/store";
-import { useConnection } from "@/lib/hooks";
+import { useRelaySnapshot } from "@/lib/hooks";
+import { isOnline, useMachine } from "@/lib/machines";
 
 export type History = {
   commits: GitCommit[];
@@ -44,7 +45,9 @@ const IDLE: HistoryState = { history: null, error: null, loading: false, loading
 /** A read from the start brings back as much as was on screen, but not more than this. */
 const REREAD_LIMIT = 1_000;
 
+/** By `<machine>\n<repository>`. */
 const entries = new Map<string, Entry>();
+const idOf = (machine: string, repo: string) => `${machine}\n${repo}`;
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void): () => void {
@@ -100,10 +103,11 @@ function refreshed(before: Entry, page: GitLogResult) {
 }
 
 /** Reads the history from its start, as far down as it was already shown. */
-async function read(repo: string): Promise<void> {
-  const before = entryOf(repo);
+async function read(machine: string, repo: string): Promise<void> {
+  const id = idOf(machine, repo);
+  const before = entryOf(id);
   const generation = before.generation + 1;
-  put(repo, { ...before, loading: true, loadingMore: false, generation });
+  put(id, { ...before, loading: true, loadingMore: false, generation });
   const wanted = Math.min(
     Math.max(before.history?.commits.length ?? 0, GIT_LOG_DEFAULT_LIMIT),
     REREAD_LIMIT,
@@ -113,12 +117,13 @@ async function read(repo: string): Promise<void> {
     let graph: GraphState | null = null;
     for (;;) {
       const skip: number = history?.commits.length ?? 0;
-      const page: GitLogResult = await relay.request<GitLogResult>("git.log", {
-        repo,
-        limit: Math.min(wanted - skip, GIT_LOG_MAX_LIMIT),
-        skip,
-      });
-      if (entryOf(repo).generation !== generation) return;
+      const page: GitLogResult = await relay.request<GitLogResult>(
+        "git.log",
+        { repo, limit: Math.min(wanted - skip, GIT_LOG_MAX_LIMIT), skip },
+        undefined,
+        machine,
+      );
+      if (entryOf(id).generation !== generation) return;
       const kept = history === null ? refreshed(before, page) : null;
       if (kept !== null) {
         ({ history, graph } = kept);
@@ -127,63 +132,67 @@ async function read(repo: string): Promise<void> {
       ({ history, graph } = append(history, graph, page));
       if (!page.has_more || page.commits.length === 0 || history.commits.length >= wanted) break;
     }
-    noteHistorySupport(true);
-    put(repo, { history, graph, error: null, loading: false, loadingMore: false, generation });
+    noteHistorySupport(true, machine);
+    put(id, { history, graph, error: null, loading: false, loadingMore: false, generation });
   } catch (failure) {
-    if (entryOf(repo).generation !== generation) return;
+    if (entryOf(id).generation !== generation) return;
     const error = toGitError(failure);
-    if (error.code === "not_supported") noteHistorySupport(false);
+    if (error.code === "not_supported") noteHistorySupport(false, machine);
     // The graph already on screen stays there under the error.
-    put(repo, { ...entryOf(repo), error, loading: false });
+    put(id, { ...entryOf(id), error, loading: false });
   }
 }
 
 /** Reads the page after the last commit that is loaded. */
-async function readMore(repo: string): Promise<void> {
-  const before = entryOf(repo);
+async function readMore(machine: string, repo: string): Promise<void> {
+  const id = idOf(machine, repo);
+  const before = entryOf(id);
   if (before.history === null || !before.history.hasMore || before.loading || before.loadingMore) {
     return;
   }
-  put(repo, { ...before, loadingMore: true });
+  put(id, { ...before, loadingMore: true });
   const { generation } = before;
   try {
-    const page = await relay.request<GitLogResult>("git.log", {
-      repo,
-      limit: GIT_LOG_DEFAULT_LIMIT,
-      skip: before.history.commits.length,
-    });
-    const now = entryOf(repo);
+    const page = await relay.request<GitLogResult>(
+      "git.log",
+      { repo, limit: GIT_LOG_DEFAULT_LIMIT, skip: before.history.commits.length },
+      undefined,
+      machine,
+    );
+    const now = entryOf(id);
     if (now.generation !== generation || now.history !== before.history) return;
     // The branch moved while the page was on its way: what is loaded no longer lines up with it.
     if (page.head !== before.history.head || page.upstream !== before.history.upstream) {
-      void read(repo);
+      void read(machine, repo);
       return;
     }
-    put(repo, { ...now, ...append(before.history, before.graph, page), loadingMore: false });
+    put(id, { ...now, ...append(before.history, before.graph, page), loadingMore: false });
   } catch (failure) {
-    const now = entryOf(repo);
+    const now = entryOf(id);
     if (now.generation !== generation) return;
-    put(repo, { ...now, error: toGitError(failure), loadingMore: false });
+    put(id, { ...now, error: toGitError(failure), loadingMore: false });
   }
 }
 
 /**
- * One repository's history. It is read when the graph opens, when the Mac comes back, and whenever
+ * One repository's history, on the screen's machine. It is read when the graph opens, when the
+ * machine comes back, and whenever
  * the repository may have changed; `enabled` is false while nothing shows it.
  */
 export function useHistory(
   repo: string,
   enabled: boolean,
 ): HistoryState & { reload: () => void; loadMore: () => void } {
-  const { link, agent } = useConnection();
-  const online = link === "open" && agent?.online === true;
-  const epoch = useEpoch(repo);
-  const state = useSyncExternalStore(subscribe, () => entries.get(repo) ?? (IDLE as Entry));
+  const machine = useMachine();
+  const online = isOnline(useRelaySnapshot(), machine);
+  const epoch = useEpoch(repo, machine);
+  const id = idOf(machine, repo);
+  const state = useSyncExternalStore(subscribe, () => entries.get(id) ?? (IDLE as Entry));
   useEffect(() => {
-    if (enabled && online) void read(repo);
-  }, [repo, enabled, online, epoch]);
-  const reload = useCallback(() => void read(repo), [repo]);
-  const loadMore = useCallback(() => void readMore(repo), [repo]);
+    if (enabled && online) void read(machine, repo);
+  }, [machine, repo, enabled, online, epoch]);
+  const reload = useCallback(() => void read(machine, repo), [machine, repo]);
+  const loadMore = useCallback(() => void readMore(machine, repo), [machine, repo]);
   return {
     history: state.history,
     error: state.error,

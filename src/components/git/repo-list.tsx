@@ -16,6 +16,7 @@ import { useGitUi } from "@/components/git/git-ui";
 import { RepoActions } from "@/components/git/repo-actions";
 import { GitProblem, RepoListSkeleton } from "@/components/git/states";
 import { FolderIcon } from "@/components/folder-icon";
+import { MachineOfflineLines, MachineTag } from "@/components/machine-tag";
 import { MacOffline } from "@/components/mac-offline";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -28,15 +29,30 @@ import {
 } from "@/components/ui/empty";
 import { baseName } from "@/lib/files/paths";
 import { groupRepos, hasWork, isUnpublished, plural } from "@/lib/git/repos";
-import { useActivity, useRepos } from "@/lib/git/store";
-import { useConnection, useWorkspace } from "@/lib/hooks";
+import { type MachineRepo, useActivity, useRepos } from "@/lib/git/store";
+import { useRelaySnapshot, useWorkspace } from "@/lib/hooks";
+import { MAC, MachineScope, onlineMachines } from "@/lib/machines";
 import { routes } from "@/lib/route";
 import { cn } from "@/lib/utils";
 
-/** Every repository and worktree in the folders of the Mac, those with something to do first. */
-export function RepoList({ selected }: { selected: string | null }) {
-  const { link, agent } = useConnection();
-  const offline = link === "open" && agent?.online === false;
+/**
+ * Every repository and worktree in the folders of every machine, those with something to do first.
+ * `selected` is the open repository's path, on `selectedMachine`.
+ */
+export function RepoList({
+  selected,
+  selectedMachine = MAC,
+}: {
+  selected: string | null;
+  selectedMachine?: string;
+}) {
+  const snapshot = useRelaySnapshot();
+  // Offline only when no machine is there; a machine that is away just leaves the list.
+  const offline =
+    snapshot.link === "open" &&
+    (snapshot.machines !== null
+      ? onlineMachines(snapshot).length === 0
+      : snapshot.agent?.online === false);
   const { data, error, loading, reload } = useRepos();
   const { windows } = useWorkspace();
   const [filter, setFilter] = useState("");
@@ -45,12 +61,15 @@ export function RepoList({ selected }: { selected: string | null }) {
   const folders = useMemo(() => {
     const byDirectory = new Map<string, Folder>();
     for (const window of windows ?? []) {
-      for (const folder of window.folders) byDirectory.set(folder.directory, folder);
+      for (const folder of window.folders) {
+        byDirectory.set(folderKey(window.machine, folder.directory), folder);
+      }
     }
     return byDirectory;
   }, [windows]);
   const folderNames = useMemo(
-    () => new Map([...folders].map(([directory, folder]) => [directory, folder.name])),
+    () =>
+      new Map([...folders].map(([key, folder]) => [key.slice(key.indexOf("\n") + 1), folder.name])),
     [folders],
   );
 
@@ -119,6 +138,7 @@ export function RepoList({ selected }: { selected: string | null }) {
       </header>
 
       <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {offline ? null : <MachineOfflineLines className="px-safe pt-3" />}
         {offline ? (
           <MacOffline />
         ) : repos && !unsupported ? (
@@ -156,13 +176,15 @@ export function RepoList({ selected }: { selected: string | null }) {
                   </h2>
                   <ul className="divide-y border-y">
                     {group.repos.map((repo) => (
-                      <RepoRow
-                        key={repo.path}
-                        repo={repo}
-                        folder={folders.get(repo.root) ?? null}
-                        quiet={group.id === "quiet"}
-                        selected={repo.path === selected}
-                      />
+                      // Each row is of its repository's machine: its hooks and its commands.
+                      <MachineScope key={folderKey(repo.machine, repo.path)} machine={repo.machine}>
+                        <RepoRow
+                          repo={repo}
+                          folder={folders.get(folderKey(repo.machine, repo.root)) ?? null}
+                          quiet={group.id === "quiet"}
+                          selected={repo.path === selected && repo.machine === selectedMachine}
+                        />
+                      </MachineScope>
                     ))}
                   </ul>
                 </section>
@@ -196,7 +218,17 @@ export function RepoList({ selected }: { selected: string | null }) {
   );
 }
 
-type RepoRowProps = { repo: GitRepo; folder: Folder | null; quiet: boolean; selected: boolean };
+/** A directory of one machine. */
+function folderKey(machine: string, directory: string): string {
+  return `${machine}\n${directory}`;
+}
+
+type RepoRowProps = {
+  repo: MachineRepo;
+  folder: Folder | null;
+  quiet: boolean;
+  selected: boolean;
+};
 
 /** What a repository is called beyond its name: the folder it sits in, or the repository it is a worktree of. */
 function placeOf(repo: GitRepo, folder: Folder | null): string | null {
@@ -233,7 +265,7 @@ const RepoRow = memo(function RepoRow({ repo, folder, quiet, selected }: RepoRow
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="flex min-w-0 items-baseline gap-2">
               <a
-                href={routes.repo(repo.path)}
+                href={routes.repo(repo.path, repo.machine)}
                 aria-current={selected ? "page" : undefined}
                 className={cn(
                   "min-w-0 truncate text-[0.9375rem] leading-5 font-medium outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring/60 focus-visible:after:ring-inset",
@@ -244,6 +276,7 @@ const RepoRow = memo(function RepoRow({ repo, folder, quiet, selected }: RepoRow
               >
                 {repo.name}
               </a>
+              <MachineTag machine={repo.machine} className="self-center" />
               {place ? (
                 <span className="min-w-12 shrink-[99] truncate text-[0.75rem] leading-5 text-faint">
                   {place}

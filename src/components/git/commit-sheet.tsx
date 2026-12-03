@@ -34,6 +34,7 @@ import { joinPath } from "@/lib/files/paths";
 import { routes } from "@/lib/route";
 import { parseConflictMarkerMessage } from "@shared/git";
 import { cn } from "@/lib/utils";
+import { useMachine } from "@/lib/machines";
 
 type CommitSheetProps = {
   repoPath: string | null;
@@ -81,10 +82,11 @@ type CommitFormProps = {
 };
 
 function CommitForm({ repo, onCancel, onCommitted }: CommitFormProps) {
+  const machine = useMachine();
   const keyboardOpen = useVisibleViewport();
   const status = useRepoStatus(repo.path);
   const { pushAfterCommit } = useGitPrefs();
-  const [message, setMessage] = useState(() => commitDrafts.get(repo.path));
+  const [message, setMessage] = useState(() => commitDrafts.get(repo.path, machine));
   const [empty, setEmpty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<GitError | null>(null);
@@ -122,13 +124,13 @@ function CommitForm({ repo, onCancel, onCommitted }: CommitFormProps) {
     }
     setBusy(true);
     setFailure(null);
-    const outcome = await commit(repo.path, message);
+    const outcome = await commit(repo.path, message, machine);
     setBusy(false);
     if (!outcome.ok) {
       setFailure(outcome.error);
       return;
     }
-    commitDrafts.set(repo.path, "");
+    commitDrafts.set(repo.path, "", machine);
     onCommitted(outcome.result.repo, thenPush);
   };
 
@@ -191,7 +193,7 @@ function CommitForm({ repo, onCancel, onCommitted }: CommitFormProps) {
             className="max-h-[11.5rem] min-h-[6.5rem] rounded-xl px-3.5 py-3 text-base leading-6 md:text-base"
             onChange={(event) => {
               setMessage(event.target.value);
-              commitDrafts.set(repo.path, event.target.value);
+              commitDrafts.set(repo.path, event.target.value, machine);
               if (event.target.value.trim() !== "") setEmpty(false);
             }}
           />
@@ -234,7 +236,7 @@ function CommitForm({ repo, onCancel, onCommitted }: CommitFormProps) {
                   {marked.paths.map((path) => (
                     <li key={path}>
                       <a
-                        href={routes.file(joinPath(repo.path, path))}
+                        href={routes.file(joinPath(repo.path, path), null, machine)}
                         className="flex min-h-10 items-center gap-2 font-mono text-xs leading-5 [overflow-wrap:anywhere] underline-offset-4 hover:underline"
                         translate="no"
                         onClick={onCancel}

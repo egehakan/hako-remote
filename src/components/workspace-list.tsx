@@ -1,19 +1,26 @@
-import type { Folder, Tab, Window } from "@shared/protocol";
+import type { Folder, Tab } from "@shared/protocol";
 import { EllipsisIcon, PlusIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AgentBadge } from "@/components/agent-badge";
 import { FolderIcon } from "@/components/folder-icon";
+import { MachineTag } from "@/components/machine-tag";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useWorkspaceActions } from "@/components/workspace-actions";
-import { ItemMenu, type MenuTarget, RenameDialog } from "@/components/workspace-menus";
+import {
+  ItemMenu,
+  machineOfTarget,
+  type MenuTarget,
+  RenameDialog,
+} from "@/components/workspace-menus";
+import { MachineScope } from "@/lib/machines";
 import { relativeTo, tildify } from "@/lib/paths";
 import { routes } from "@/lib/route";
 import { cn } from "@/lib/utils";
-import { leadTerminal, tabAgent } from "@/lib/workspace";
+import { leadTerminal, type MachineWindow, tabAgent } from "@/lib/workspace";
 
 type WorkspaceListProps = {
-  windows: Window[];
+  windows: MachineWindow[];
   /** The tab open in the detail view, if any. */
   selectedTabId: string | null;
 };
@@ -38,20 +45,32 @@ export function WorkspaceList({ windows, selectedTabId }: WorkspaceListProps) {
   }
   return (
     <div className="flex flex-col gap-8">
-      {windows.map((window, index) => (
-        <section key={window.id} className="flex flex-col gap-3" aria-label={`Window ${index + 1}`}>
-          {several ? (
-            <h2 className="flex items-baseline gap-2 px-1 text-sm font-semibold">
-              Window {index + 1}
-              {window.active ? (
-                <span className="font-normal text-muted-foreground">in front</span>
-              ) : null}
-            </h2>
-          ) : null}
-          <WindowContents window={window} selectedTabId={selectedTabId} onMenu={openMenu} />
-        </section>
-      ))}
-      <ItemMenu target={menu} open={menuOpen} onOpenChange={setMenuOpen} onRename={setRenaming} />
+      {windows.map((window) => {
+        // Windows are counted on each machine by itself.
+        const number =
+          windows.filter((other) => other.machine === window.machine).indexOf(window) + 1;
+        return (
+          <section
+            key={window.id}
+            className="flex flex-col gap-3"
+            aria-label={`Window ${number}${window.machine === "mac" ? "" : ` on ${window.machine}`}`}
+          >
+            {several ? (
+              <h2 className="flex items-baseline gap-2 px-1 text-sm font-semibold">
+                Window {number}
+                <MachineTag machine={window.machine} className="self-center" />
+                {window.active ? (
+                  <span className="font-normal text-muted-foreground">in front</span>
+                ) : null}
+              </h2>
+            ) : null}
+            <WindowContents window={window} selectedTabId={selectedTabId} onMenu={openMenu} />
+          </section>
+        );
+      })}
+      <MachineScope machine={machineOfTarget(menu)}>
+        <ItemMenu target={menu} open={menuOpen} onOpenChange={setMenuOpen} onRename={setRenaming} />
+      </MachineScope>
       <RenameDialog target={renaming} onClose={() => setRenaming(null)} />
     </div>
   );
@@ -62,7 +81,7 @@ function WindowContents({
   selectedTabId,
   onMenu,
 }: {
-  window: Window;
+  window: MachineWindow;
   selectedTabId: string | null;
   onMenu: OpenMenu;
 }) {
@@ -79,6 +98,7 @@ function WindowContents({
         <FolderBox
           key={folder.id}
           folder={folder}
+          machine={window.machine}
           tabs={window.tabs.filter((tab) => tab.folder_id === folder.id)}
           windowActive={window.active}
           selectedTabId={selectedTabId}
@@ -95,6 +115,7 @@ function WindowContents({
               <TabRow
                 key={tab.id}
                 tab={tab}
+                machine={window.machine}
                 directory={null}
                 front={window.active && tab.active}
                 selected={tab.id === selectedTabId}
@@ -110,6 +131,7 @@ function WindowContents({
 
 type FolderBoxProps = {
   folder: Folder;
+  machine: string;
   tabs: Tab[];
   windowActive: boolean;
   selectedTabId: string | null;
@@ -117,7 +139,7 @@ type FolderBoxProps = {
 };
 
 /** A folder drawn as a box: a lid in the folder's colour, and its tabs inside. */
-function FolderBox({ folder, tabs, windowActive, selectedTabId, onMenu }: FolderBoxProps) {
+function FolderBox({ folder, machine, tabs, windowActive, selectedTabId, onMenu }: FolderBoxProps) {
   const { canAct, creatingIn, newTab, arrivedFolderId } = useWorkspaceActions();
   const creating = creatingIn === folder.id;
   const arrived = arrivedFolderId === folder.id;
@@ -145,7 +167,10 @@ function FolderBox({ folder, tabs, windowActive, selectedTabId, onMenu }: Folder
       <header className="flex items-center gap-3 py-1.5 pr-1.5 pl-3">
         <FolderIcon folder={folder} />
         <div className="min-w-0 flex-1 py-1">
-          <h3 className="truncate text-[0.9375rem] leading-5 font-semibold">{folder.name}</h3>
+          <h3 className="flex items-center gap-2 text-[0.9375rem] leading-5 font-semibold">
+            <span className="truncate">{folder.name}</span>
+            <MachineTag machine={machine} />
+          </h3>
           <p className="truncate font-mono text-xs leading-5 text-muted-foreground" translate="no">
             {tildify(folder.directory)}
           </p>
@@ -175,6 +200,7 @@ function FolderBox({ folder, tabs, windowActive, selectedTabId, onMenu }: Folder
             <TabRow
               key={tab.id}
               tab={tab}
+              machine={machine}
               directory={folder.directory}
               front={windowActive && tab.active}
               selected={tab.id === selectedTabId}
@@ -193,6 +219,7 @@ function FolderBox({ folder, tabs, windowActive, selectedTabId, onMenu }: Folder
 
 type TabRowProps = {
   tab: Tab;
+  machine: string;
   /** The directory of the folder the tab sits in, which working directories are shown relative to. */
   directory: string | null;
   /** True for the tab that is in front on the Mac right now. */
@@ -201,7 +228,7 @@ type TabRowProps = {
   onMenu: OpenMenu;
 };
 
-function TabRow({ tab, directory, front, selected, onMenu }: TabRowProps) {
+function TabRow({ tab, machine, directory, front, selected, onMenu }: TabRowProps) {
   const { canAct, openTab, askToClose } = useWorkspaceActions();
   const agent = tabAgent(tab);
   const lead = leadTerminal(tab);
@@ -218,7 +245,7 @@ function TabRow({ tab, directory, front, selected, onMenu }: TabRowProps) {
       ) : null}
       <a
         // A tab opens on its terminal; one without a terminal has only its details to show.
-        href={lead?.session_id ? routes.terminal(lead.session_id) : routes.tab(tab.id)}
+        href={lead?.session_id ? routes.terminal(lead.session_id, machine) : routes.tab(tab.id)}
         aria-current={selected ? "page" : undefined}
         className="flex min-h-14 min-w-0 flex-1 flex-col justify-center gap-0.5 py-2.5 pr-1 pl-4 outline-none hover:bg-accent/50 focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
         onClick={() => openTab(tab)}
@@ -230,6 +257,7 @@ function TabRow({ tab, directory, front, selected, onMenu }: TabRowProps) {
             {tab.title}
           </span>
           {front ? <span className="sr-only">(in front on your Mac)</span> : null}
+          {directory === null ? <MachineTag machine={machine} /> : null}
           {agent ? <AgentBadge agent={agent} /> : null}
         </span>
         {cwd || others > 0 ? (

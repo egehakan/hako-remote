@@ -2,6 +2,7 @@ import { micromark } from "micromark";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 import { useMemo } from "react";
 import { resolveRelative } from "@/lib/files/paths";
+import { useMachine } from "@/lib/machines";
 import { routes } from "@/lib/route";
 
 const WEB = /^https?:\/\//i;
@@ -12,7 +13,7 @@ const OUTSIDE = /^(?:https?:\/\/|mailto:)/i;
  * drops unsafe link protocols; what is left to do here is to point relative links at the file view
  * and to keep pictures from being fetched, since a document should not make the phone call out.
  */
-function render(source: string, directory: string): string {
+function render(source: string, directory: string, machine: string): string {
   const html = micromark(source, { extensions: [gfm()], htmlExtensions: [gfmHtml()] });
   // A document from DOMParser is inert: nothing in it loads or runs while it is being edited.
   const parsed = new DOMParser().parseFromString(html, "text/html");
@@ -21,7 +22,7 @@ function render(source: string, directory: string): string {
     const href = link.getAttribute("href") ?? "";
     const local = resolveRelative(directory, href);
     if (local !== null) {
-      link.setAttribute("href", routes.file(local));
+      link.setAttribute("href", routes.file(local, null, machine));
     } else if (OUTSIDE.test(href)) {
       link.setAttribute("target", "_blank");
       link.setAttribute("rel", "noopener noreferrer");
@@ -38,7 +39,7 @@ function render(source: string, directory: string): string {
     const stand = parsed.createElement(local !== null || WEB.test(source) ? "a" : "span");
     stand.className = "md-picture";
     stand.textContent = label;
-    if (local !== null) stand.setAttribute("href", routes.file(local));
+    if (local !== null) stand.setAttribute("href", routes.file(local, null, machine));
     else if (WEB.test(source)) stand.setAttribute("href", source);
     image.replaceWith(stand);
   }
@@ -48,7 +49,8 @@ function render(source: string, directory: string): string {
 type MarkdownViewProps = { source: string; directory: string };
 
 export default function MarkdownView({ source, directory }: MarkdownViewProps) {
-  const html = useMemo(() => render(source, directory), [source, directory]);
+  const machine = useMachine();
+  const html = useMemo(() => render(source, directory, machine), [source, directory, machine]);
   return (
     <div className="h-full overflow-y-auto overscroll-contain">
       <article

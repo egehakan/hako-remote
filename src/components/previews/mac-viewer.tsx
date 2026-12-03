@@ -70,6 +70,7 @@ import { copyTextLater } from "@/lib/clipboard";
 import { RpcFailure } from "@/lib/connection";
 import { describeFailure, NEEDS_NEWER_HAKO } from "@/lib/errors";
 import { useConnection } from "@/lib/hooks";
+import { useMachine } from "@/lib/machines";
 import {
   readChoice,
   type ViewChoice,
@@ -156,6 +157,7 @@ type MacViewerProps = {
  */
 export function MacViewer({ target, name, choiceKey, mode, status, runKey }: MacViewerProps) {
   const { link, agent } = useConnection();
+  const machine = useMachine();
   const keyboardOpen = useVisibleViewport();
   const touchDevice = useMemo(() => isTouchDevice(), []);
   const [stage, setStage] = useState<HTMLDivElement | null>(null);
@@ -216,7 +218,7 @@ export function MacViewer({ target, name, choiceKey, mode, status, runKey }: Mac
   useEffect(() => {
     if (!measured) return;
     const kept = lastUrls.get(targetKey);
-    const opened = new MacBrowserSession(kept ? { url: kept } : target, deviceRef.current);
+    const opened = new MacBrowserSession(kept ? { url: kept } : target, deviceRef.current, machine);
     opened.setCanvas(canvasRef.current);
     opened.start();
     setSession(opened);
@@ -235,8 +237,8 @@ export function MacViewer({ target, name, choiceKey, mode, status, runKey }: Mac
   }, [snapshot.state?.url, targetKey]);
 
   useEffect(() => {
-    if (snapshot.phase === "unsupported") noteMacBrowserSupport("no");
-    else if (snapshot.phase === "live") noteMacBrowserSupport("yes");
+    if (snapshot.phase === "unsupported") noteMacBrowserSupport("no", machine);
+    else if (snapshot.phase === "live") noteMacBrowserSupport("yes", machine);
   }, [snapshot.phase]);
 
   const deviceKey = `${device.width}x${device.height}@${device.scale}${device.mobile ? "m" : ""}${device.touch ? "t" : ""}`;

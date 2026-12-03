@@ -1,6 +1,7 @@
 import { BoxMark } from "@/components/box-mark";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useConnection } from "@/lib/hooks";
+import { useConnection, useRelaySnapshot } from "@/lib/hooks";
+import { labelOf, MAC, onlineMachines } from "@/lib/machines";
 
 /** Who is on the other end: the Mac's name when Hako is connected, or why there is nothing to show. */
 export function MacHeader() {
@@ -8,9 +9,15 @@ export function MacHeader() {
   const reconnecting = link === "retrying";
   const pending = !reconnecting && (link !== "open" || agent === null);
   const online = link === "open" && agent?.online === true;
+  const snapshot = useRelaySnapshot();
+  // The other machines that are there while the Mac is not.
+  const others = onlineMachines(snapshot).filter((machine) => machine !== MAC);
 
   let title = "Mac offline";
-  let detail = "Waiting for Hako on your Mac";
+  let detail =
+    others.length > 0
+      ? `${others.map((machine) => labelOf(snapshot, machine)).join(", ")} online`
+      : "Waiting for Hako on your Mac";
   if (reconnecting) {
     title = "Reconnecting…";
     detail = "Lost the connection to the relay";
@@ -25,7 +32,7 @@ export function MacHeader() {
     <header className="flex shrink-0 items-center gap-3 border-b px-safe pt-safe">
       <div className="flex min-w-0 flex-1 items-center gap-3 py-3">
         <BoxMark
-          state={online ? "lit" : reconnecting || pending ? "seeking" : "dark"}
+          state={online || others.length > 0 ? "lit" : reconnecting || pending ? "seeking" : "dark"}
           className="h-10"
         />
         {pending ? (

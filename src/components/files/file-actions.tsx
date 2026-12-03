@@ -67,6 +67,7 @@ import {
 import { baseName, joinPath } from "@/lib/files/paths";
 import { type PasteChoice, type PasteItem, planPaste } from "@/lib/files/paste-plan";
 import { useConnection } from "@/lib/hooks";
+import { MAC, useMachine } from "@/lib/machines";
 import { tildify } from "@/lib/paths";
 import { IOS } from "@/lib/platform";
 import { navigate, routes } from "@/lib/route";
@@ -114,7 +115,10 @@ export function useFileActions({ path, entries, visibleNames }: FileActionsInput
   const { link, agent } = useConnection();
   const online = link === "open" && agent?.online === true;
   const canChange = online && ops === "yes";
-  const clipboard = useClipboard();
+  const machine = useMachine();
+  const stored = useClipboard();
+  // What was copied on another machine cannot be pasted on this one.
+  const clipboard = stored && (stored.machine ?? MAC) === machine ? stored : null;
 
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
@@ -193,19 +197,19 @@ export function useFileActions({ path, entries, visibleNames }: FileActionsInput
   const copy = useCallback(
     (items: PasteItem[], mode: Clipboard["mode"]) => {
       if (items.length === 0) return;
-      fileClipboard.set({ mode, items, from: path });
+      fileClipboard.set({ mode, items, from: path, ...(machine === MAC ? {} : { machine }) });
       exit();
     },
-    [path, exit],
+    [path, exit, machine],
   );
 
   const duplicate = useCallback(
     (items: PasteItem[]) => {
       if (items.length === 0) return;
       exit();
-      void paste("copy", items, path, names, null, { duplicate: true });
+      void paste("copy", items, path, names, null, { duplicate: true, machine });
     },
-    [path, names, exit],
+    [path, names, exit, machine],
   );
 
   const rename = useCallback((item: PasteItem | null) => {
@@ -214,10 +218,10 @@ export function useFileActions({ path, entries, visibleNames }: FileActionsInput
 
   const pasteHere = useCallback(async () => {
     const current = fileClipboard.get();
-    if (!current) return;
+    if (!current || (current.machine ?? MAC) !== machine) return;
     let existing: string[];
     try {
-      existing = await namesIn(path);
+      existing = await namesIn(path, machine);
     } catch {
       existing = names;
     }
@@ -233,15 +237,17 @@ export function useFileActions({ path, entries, visibleNames }: FileActionsInput
       return;
     }
     fileClipboard.set(null);
-    void paste(current.mode, current.items, path, existing, null);
-  }, [path, names]);
+    void paste(current.mode, current.items, path, existing, null, { machine });
+  }, [path, names, machine]);
 
   const answerPaste = (choice: PasteChoice | null) => {
     const asked = pending;
     setPending(null);
     if (!asked || choice === null) return;
     fileClipboard.set(null);
-    void paste(asked.clipboard.mode, asked.clipboard.items, path, asked.existing, choice);
+    void paste(asked.clipboard.mode, asked.clipboard.items, path, asked.existing, choice, {
+      machine,
+    });
   };
 
   const openMenu = useCallback((target: MenuTarget) => {
@@ -254,12 +260,12 @@ export function useFileActions({ path, entries, visibleNames }: FileActionsInput
     if (!pick) return;
     let existing: string[];
     try {
-      existing = await namesIn(path);
+      existing = await namesIn(path, machine);
     } catch {
       existing = names;
     }
     const free = firstFreeName(pick.name, true, existing);
-    if (free === pick.name) void uploadFolder(path, pick, pick.name);
+    if (free === pick.name) void uploadFolder(path, pick, pick.name, machine);
     else setFolderClash({ pick, free });
   };
 
@@ -336,7 +342,7 @@ export function useFileActions({ path, entries, visibleNames }: FileActionsInput
         onDone={(task, made) => {
           setNameTask(null);
           exit();
-          if (task.kind === "new-file") navigate(routes.file(made));
+          if (task.kind === "new-file") navigate(routes.file(made, null, machine));
         }}
       />
       <TrashDialog
@@ -345,7 +351,7 @@ export function useFileActions({ path, entries, visibleNames }: FileActionsInput
         onConfirm={(items) => {
           setTrashItems(null);
           exit();
-          void moveToTrash(items);
+          void moveToTrash(items, machine);
         }}
       />
       <PasteConflictDialog
@@ -358,7 +364,7 @@ export function useFileActions({ path, entries, visibleNames }: FileActionsInput
         onCancel={() => setFolderClash(null)}
         onKeepBoth={(clash) => {
           setFolderClash(null);
-          void uploadFolder(path, clash.pick, clash.free);
+          void uploadFolder(path, clash.pick, clash.free, machine);
         }}
       />
       <NewSheet
@@ -388,7 +394,7 @@ export function useFileActions({ path, entries, visibleNames }: FileActionsInput
         aria-hidden="true"
         className="sr-only"
         onChange={(event) => {
-          uploadFiles(path, Array.from(event.target.files ?? []));
+          uploadFiles(path, Array.from(event.target.files ?? []), machine);
           // Emptied so that picking the same file again is a change too.
           event.target.value = "";
         }}
@@ -413,7 +419,7 @@ export function useFileActions({ path, entries, visibleNames }: FileActionsInput
         aria-hidden="true"
         className="sr-only"
         onChange={(event) => {
-          uploadFiles(path, Array.from(event.target.files ?? []));
+          uploadFiles(path, Array.from(event.target.files ?? []), machine);
           event.target.value = "";
         }}
       />

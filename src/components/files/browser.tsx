@@ -36,6 +36,7 @@ import { FsProblem, ListSkeleton } from "@/components/files/states";
 import { TransferTray } from "@/components/files/transfer-tray";
 import { VirtualList } from "@/components/files/virtual-list";
 import { FolderIcon } from "@/components/folder-icon";
+import { MachineOfflineLines, MachineTag } from "@/components/machine-tag";
 import { MacOffline } from "@/components/mac-offline";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -43,8 +44,9 @@ import { NEEDS_NEWER_HAKO } from "@/lib/errors";
 import { formatCount, formatModified, formatModifiedFull, formatSize } from "@/lib/files/format";
 import { inDisplayOrder } from "@/lib/files/order";
 import { baseName, crumbsFor, isWithin, joinPath, parentOf, rootFor } from "@/lib/files/paths";
-import { filesPrefs, useFilesPrefs, useListing, useRoots } from "@/lib/files/store";
-import { useConnection, useWorkspace } from "@/lib/hooks";
+import { filesPrefs, useAllRoots, useFilesPrefs, useListing, useRoots } from "@/lib/files/store";
+import { useConnection, useRelaySnapshot, useWorkspace } from "@/lib/hooks";
+import { isMultiMachine, onlineMachines, qualify, useMachine } from "@/lib/machines";
 import { tildify } from "@/lib/paths";
 import { navigate, routes } from "@/lib/route";
 import { useTransferSupport } from "@/lib/transfers/store";
@@ -63,7 +65,7 @@ type FilesBrowserProps = {
 export function FilesBrowser({ path, selectedFile }: FilesBrowserProps) {
   const { link, agent } = useConnection();
   const offline = link === "open" && agent?.online === false;
-  if (path === null) return <RootsList offline={offline} />;
+  if (path === null) return <RootsList />;
   return <DirectoryList key={path} path={path} selectedFile={selectedFile} offline={offline} />;
 }
 
@@ -142,14 +144,33 @@ const SOURCE_TITLES: Record<FsRoot["source"], string> = {
   home: "Your Mac",
 };
 
-function RootsList({ offline }: { offline: boolean }) {
-  const { data, error, loading, reload } = useRoots();
+/** With several machines the home folders are not all the Mac's. */
+function titleOf(source: FsRoot["source"], several: boolean): string {
+  return several && source === "home" ? "Home folders" : SOURCE_TITLES[source];
+}
+
+/** Where a root's last visited directory is remembered: by its path, or `<machine>:<path>`. */
+export function rootKey(machine: string, path: string): string {
+  return qualify(machine, path);
+}
+
+function RootsList() {
+  const { data, error, loading, reload } = useAllRoots();
+  const snapshot = useRelaySnapshot();
+  // The list goes only when no machine is there; one that is away leaves the others' roots.
+  const offline =
+    snapshot.link === "open" &&
+    (snapshot.agent !== null || snapshot.machines !== null) &&
+    onlineMachines(snapshot).length === 0;
+  const several = isMultiMachine(snapshot);
   const { windows } = useWorkspace();
   const { last } = useFilesPrefs();
   const folders = useMemo(() => {
     const byDirectory = new Map<string, Folder>();
     for (const window of windows ?? []) {
-      for (const folder of window.folders) byDirectory.set(folder.directory, folder);
+      for (const folder of window.folders) {
+        byDirectory.set(`${window.machine}\0${folder.directory}`, folder);
+      }
     }
     return byDirectory;
   }, [windows]);
@@ -171,26 +192,27 @@ function RootsList({ offline }: { offline: boolean }) {
         onRefresh={reload}
       />
       <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4">
+        {offline ? null : <MachineOfflineLines className="px-safe pt-3" />}
         {offline ? (
           <MacOffline />
         ) : data && error?.code !== "not_supported" ? (
           <>
             {error ? <StaleNotice /> : null}
             {groups.map((group) => (
-              <section key={group.source} aria-label={SOURCE_TITLES[group.source]}>
+              <section key={group.source} aria-label={titleOf(group.source, several)}>
                 <h2 className="px-safe pt-5 pb-1.5 text-[0.8125rem] text-muted-foreground">
-                  {SOURCE_TITLES[group.source]}
+                  {titleOf(group.source, several)}
                 </h2>
                 <ul className="divide-y border-y">
                   {group.roots.map((root) => {
-                    const remembered = last[root.path];
+                    const remembered = last[rootKey(root.machine, root.path)];
                     const start =
                       remembered && isWithin(root.path, remembered) ? remembered : root.path;
-                    const folder = folders.get(root.path);
+                    const folder = folders.get(`${root.machine}\0${root.path}`);
                     return (
-                      <li key={root.path}>
+                      <li key={`${root.machine}\0${root.path}`}>
                         <a
-                          href={routes.dir(start)}
+                          href={routes.dir(start, root.machine)}
                           className="flex min-h-14 items-center gap-3 px-safe py-2 outline-none hover:bg-accent/50 focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
                         >
                           {folder ? (
@@ -207,8 +229,11 @@ function RootsList({ offline }: { offline: boolean }) {
                             />
                           )}
                           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <span className="truncate text-[0.9375rem] leading-5 font-medium">
-                              {root.name}
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate text-[0.9375rem] leading-5 font-medium">
+                                {root.name}
+                              </span>
+                              <MachineTag machine={root.machine} />
                             </span>
                             <span
                               className="truncate font-mono text-xs leading-5 text-muted-foreground"
@@ -261,6 +286,7 @@ type Row = { entry: FsEntry; path: string };
 type DirectoryListProps = { path: string; selectedFile: string | null; offline: boolean };
 
 function DirectoryList({ path, selectedFile, offline }: DirectoryListProps) {
+  const machine = useMachine();
   const roots = useRoots();
   const { data, error, loading, reload } = useListing(path);
   const { showHidden } = useFilesPrefs();
@@ -272,14 +298,14 @@ function DirectoryList({ path, selectedFile, offline }: DirectoryListProps) {
   const rootPath = root?.path ?? null;
   const loaded = data !== null;
   useEffect(() => {
-    if (loaded && rootPath !== null) filesPrefs.remember(rootPath, path);
-  }, [loaded, rootPath, path]);
+    if (loaded && rootPath !== null) filesPrefs.remember(rootKey(machine, rootPath), path);
+  }, [loaded, rootPath, path, machine]);
 
   // A link may have guessed wrong about what is at the end of a path.
   const isFile = error?.code === "not_a_directory";
   useEffect(() => {
-    if (isFile) navigate(routes.file(path), { replace: true });
-  }, [isFile, path]);
+    if (isFile) navigate(routes.file(path, null, machine), { replace: true });
+  }, [isFile, path, machine]);
 
   const rows = useMemo(
     () =>
@@ -311,7 +337,7 @@ function DirectoryList({ path, selectedFile, offline }: DirectoryListProps) {
   const up =
     atRoot || parent === null
       ? { href: routes.files, label: "Back to the list of folders" }
-      : { href: routes.dir(parent), label: `Up to ${baseName(parent)}` };
+      : { href: routes.dir(parent, machine), label: `Up to ${baseName(parent)}` };
   // Until the roots are known the way here would be spelt out from `/`, only to shrink a moment
   // later.
   const rootsPending = roots.data === null && roots.error === null;
@@ -388,7 +414,7 @@ function DirectoryList({ path, selectedFile, offline }: DirectoryListProps) {
                   </span>
                 ) : (
                   <a
-                    href={routes.dir(crumb.path)}
+                    href={routes.dir(crumb.path, machine)}
                     className="rounded-sm underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/70"
                   >
                     {crumb.name}
@@ -550,7 +576,7 @@ function DirectoryList({ path, selectedFile, offline }: DirectoryListProps) {
                 variant="ghost"
                 size="touch"
                 nativeButton={false}
-                render={<a href={routes.dir(root.path)} />}
+                render={<a href={routes.dir(root.path, machine)} />}
               >
                 Go to {root.name}
               </Button>
@@ -699,6 +725,7 @@ const EntryRow = memo(function EntryRow({
           ? "not a file"
           : null;
   const press = useLongPress(() => onToggle(entry.name));
+  const machine = useMachine();
   const target: MenuTarget = {
     path,
     name: entry.name,
@@ -796,7 +823,7 @@ const EntryRow = memo(function EntryRow({
     </div>
   ) : (
     <a
-      href={directory ? routes.dir(path) : routes.file(path)}
+      href={directory ? routes.dir(path, machine) : routes.file(path, null, machine)}
       data-entry={entry.name}
       aria-current={selected ? "page" : undefined}
       className={cn(

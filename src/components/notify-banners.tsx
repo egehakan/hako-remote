@@ -1,7 +1,7 @@
 import type { NotifyKind } from "@shared/notify";
-import { notifySubject } from "@shared/notify";
 import { AppWindowIcon, CheckIcon, HandIcon, SquareTerminalIcon, XIcon } from "lucide-react";
 import { useSyncExternalStore } from "react";
+import { MachineTag } from "@/components/machine-tag";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { type Banner, banners } from "@/lib/notifications";
@@ -74,7 +74,7 @@ function BannerCard({ banner }: { banner: Banner }) {
         href={
           notification.preview_id !== undefined
             ? routes.preview(notification.preview_id)
-            : routes.terminal(notifySubject(notification))
+            : routes.terminal(notification.session_id ?? "", notification.machine)
         }
         className="flex min-w-0 flex-1 flex-col gap-1 py-2.5 pr-1 pl-3 outline-none hover:bg-accent/40 focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
         onClick={() => banners.dismiss(banner.id)}
@@ -84,6 +84,7 @@ function BannerCard({ banner }: { banner: Banner }) {
             <KindIcon kind={notification.kind} />
             {kind.label}
           </Badge>
+          {notification.machine ? <MachineTag machine={notification.machine} /> : null}
           <span className="sr-only">
             {notification.preview_id !== undefined ? "Open the preview:" : "Open the terminal:"}
           </span>

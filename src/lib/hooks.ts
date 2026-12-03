@@ -1,9 +1,24 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { type ConnectionSnapshot, relay } from "./connection";
+import { MAC, statusOf, useMachine } from "./machines";
 import { type NotificationsSnapshot, notifications } from "./notifications";
 import { type WorkspaceSnapshot, workspaceStore } from "./workspace";
 
+/**
+ * The link to the relay, with `agent` describing the machine of the screen (`MachineScope`): the
+ * Mac's `agent.status` on the Mac's screens, another machine's status on its own.
+ */
 export function useConnection(): ConnectionSnapshot {
+  const snapshot = useSyncExternalStore(relay.subscribe, relay.getSnapshot);
+  const machine = useMachine();
+  return useMemo(
+    () => (machine === MAC ? snapshot : { ...snapshot, agent: statusOf(snapshot, machine) }),
+    [snapshot, machine],
+  );
+}
+
+/** The link to the relay with every machine, whatever the screen's machine is. */
+export function useRelaySnapshot(): ConnectionSnapshot {
   return useSyncExternalStore(relay.subscribe, relay.getSnapshot);
 }
 

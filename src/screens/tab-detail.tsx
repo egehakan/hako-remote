@@ -28,10 +28,13 @@ export function TabDetail({ tabId }: { tabId: string }) {
   const found = findTab(windows, tabId);
   const terminal = found ? leadTerminal(found.tab) : null;
   const sessionId = terminal?.session_id ?? null;
+  const machine = found?.window.machine ?? null;
 
   useEffect(() => {
-    if (sessionId !== null) navigate(routes.terminal(sessionId), { replace: true });
-  }, [sessionId]);
+    if (sessionId !== null && machine !== null) {
+      navigate(routes.terminal(sessionId, machine), { replace: true });
+    }
+  }, [sessionId, machine]);
 
   if (!found) {
     return windows ? (

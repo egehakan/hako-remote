@@ -190,6 +190,9 @@ export async function createPreviewMock(host: PreviewHost, scratch: string) {
     },
     ...readSpecs(process.env.MOCK_PREVIEWS),
   ];
+  // Another machine's preview ids start with its id, so that they stay unique on the relay.
+  const machine = process.env.MOCK_MACHINE ?? "";
+  if (machine !== "") for (const spec of specs) spec.id = `${machine}-${spec.id}`;
 
   const previews = new Map<string, Running>();
   const streams = new Map<number, Stream>();

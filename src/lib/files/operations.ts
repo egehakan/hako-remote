@@ -9,7 +9,7 @@ import type {
   FsItemResults,
   FsListResult,
 } from "@shared/protocol";
-import { useEffect, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { relay, RpcFailure } from "@/lib/connection";
 import { formatSize } from "@/lib/files/format";
 import { baseName, parentOf } from "@/lib/files/paths";
@@ -20,75 +20,27 @@ import {
   planPaste,
 } from "@/lib/files/paste-plan";
 import { refreshListing } from "@/lib/files/store";
-import { useConnection } from "@/lib/hooks";
+import { MAC, machineLabel } from "@/lib/machines";
 import { tildify } from "@/lib/paths";
+import { createProbe, type Support } from "@/lib/probe";
 import { saveToDevice } from "@/lib/transfers/actions";
 
-// Whether the Mac has the operations of round 1.
+// Whether a machine has the operations of round 1.
 
-export type OpsSupport = "unknown" | "yes" | "no";
+export type OpsSupport = Support;
 
-let support: OpsSupport = "unknown";
-let probing = false;
-const supportListeners = new Set<() => void>();
+/** An app that has round 1 answers a malformed `fs.stat` with `bad_request`. */
+const opsSupport = createProbe("fs.stat", { path: "?" });
 
-const isUp = () => {
-  const { link, agent } = relay.getSnapshot();
-  return link === "open" && agent?.online === true;
-};
-
-function setSupport(next: OpsSupport): void {
-  support = next;
-  for (const listener of supportListeners) listener();
-}
-
-/** Asks once per Mac connection: an app that has round 1 answers a malformed `fs.stat` with `bad_request`. */
-function probe(): void {
-  if (probing || support !== "unknown" || !isUp()) return;
-  probing = true;
-  relay
-    .request("fs.stat", { path: "?" })
-    .then(
-      () => setSupport("yes"),
-      (error) => {
-        if (!(error instanceof RpcFailure)) return;
-        if (error.code === "not_supported") setSupport("no");
-        else if (error.code === "bad_request") setSupport("yes");
-      },
-    )
-    .finally(() => {
-      probing = false;
-    });
-}
-
-let wasUp = isUp();
-relay.subscribe(() => {
-  const up = isUp();
-  if (up === wasUp) return;
-  wasUp = up;
-  if (!up && support !== "unknown") setSupport("unknown");
-  if (up && supportListeners.size > 0) probe();
-});
-
+/** What the machine of the screen has said about the operations of round 1. */
 export function useOpsSupport(): OpsSupport {
-  const { link, agent } = useConnection();
-  const online = link === "open" && agent?.online === true;
-  const current = useSyncExternalStore(
-    (listener) => {
-      supportListeners.add(listener);
-      return () => supportListeners.delete(listener);
-    },
-    () => support,
-  );
-  useEffect(() => {
-    if (online) probe();
-  }, [online, current]);
-  return current;
+  return opsSupport.use();
 }
 
 // The clipboard. It is this device's own, kept until it is pasted or cleared, and survives a reload.
 
-export type Clipboard = { mode: PasteMode; items: PasteItem[]; from: string };
+/** `machine` is where the items are; left out (the Mac) by a clipboard kept before machines. */
+export type Clipboard = { mode: PasteMode; items: PasteItem[]; from: string; machine?: string };
 
 const CLIPBOARD_KEY = "hako.files.clipboard.v1";
 
@@ -153,6 +105,8 @@ export type Operation = {
   failures: { name: string; message: string }[];
   /** Where a finished operation's result can be seen, such as an unpacked folder. */
   openPath: string | null;
+  /** The machine the operation runs on. */
+  machine: string;
 };
 
 let operations: readonly Operation[] = [];
@@ -164,7 +118,7 @@ function setOperations(next: readonly Operation[]): void {
   for (const listener of operationListeners) listener();
 }
 
-function begin(kind: OperationKind, title: string): number {
+function begin(kind: OperationKind, title: string, machine: string = MAC): number {
   const id = nextOperation++;
   setOperations([
     ...operations,
@@ -177,6 +131,7 @@ function begin(kind: OperationKind, title: string): number {
       summary: null,
       failures: [],
       openPath: null,
+      machine,
     },
   ]);
   return id;
@@ -234,6 +189,9 @@ export function describeOperationFailure(error: unknown): string {
   }
 }
 
+/** "your Mac", or another machine by its label: "AWS". */
+const machineName = (machine: string) => (machine === MAC ? "your Mac" : machineLabel(machine));
+
 const plural = (count: number, one: string, many = `${one}s`) =>
   `${count.toLocaleString()} ${count === 1 ? one : many}`;
 
@@ -254,8 +212,13 @@ function failuresOf(results: readonly FsItemResult[]) {
 }
 
 /** The names in a directory now, read fresh so a paste decides on what is really there. */
-export async function namesIn(directory: string): Promise<string[]> {
-  const listing = await relay.request<FsListResult>("fs.list", { path: directory });
+export async function namesIn(directory: string, machine: string = MAC): Promise<string[]> {
+  const listing = await relay.request<FsListResult>(
+    "fs.list",
+    { path: directory },
+    undefined,
+    machine,
+  );
   return listing.entries.map((entry) => entry.name);
 }
 
@@ -272,13 +235,14 @@ export async function paste(
   destination: string,
   existing: readonly string[],
   choice: PasteChoice | null,
-  options: { duplicate?: boolean } = {},
+  options: { duplicate?: boolean; machine?: string } = {},
 ): Promise<boolean> {
+  const machine = options.machine ?? MAC;
   const plan = planPaste({ mode, items, destination, existing, choice });
   if (plan.needsChoice) return false;
   if (plan.requests.length === 0) {
     if (choice === "skip" && plan.conflicts.length > 0) {
-      const id = begin(mode, "");
+      const id = begin(mode, "", machine);
       finish(id, {
         state: "done",
         summary: `Nothing pasted: ${plural(plan.conflicts.length, "item")} already there left alone.`,
@@ -291,6 +255,7 @@ export async function paste(
   const id = begin(
     kind,
     options.duplicate ? `Duplicating ${what}` : `${DOING[mode]} ${what} to ${tildify(destination)}`,
+    machine,
   );
   const results: FsItemResult[] = [];
   try {
@@ -299,6 +264,7 @@ export async function paste(
         mode === "copy" ? "fs.copy" : "fs.move",
         { ...request, destination },
         OPERATION_TIMEOUT_MS,
+        machine,
       );
       results.push(...answer.results);
     }
@@ -310,10 +276,10 @@ export async function paste(
     });
     return true;
   } finally {
-    refreshListing(destination);
+    refreshListing(destination, machine);
     if (mode === "move") {
       for (const from of new Set(items.map((item) => parentOf(item.path) ?? "/"))) {
-        refreshListing(from);
+        refreshListing(from, machine);
       }
     }
   }
@@ -334,9 +300,12 @@ export async function paste(
 }
 
 /** Puts items in the Trash on the Mac. */
-export async function moveToTrash(items: readonly PasteItem[]): Promise<void> {
+export async function moveToTrash(
+  items: readonly PasteItem[],
+  machine: string = MAC,
+): Promise<void> {
   const what = items.length === 1 ? `“${items[0].name}”` : plural(items.length, "item");
-  const id = begin("trash", `Moving ${what} to the Trash`);
+  const id = begin("trash", `Moving ${what} to the Trash`, machine);
   const results: FsItemResult[] = [];
   try {
     for (let start = 0; start < items.length; start += 500) {
@@ -344,6 +313,7 @@ export async function moveToTrash(items: readonly PasteItem[]): Promise<void> {
         "fs.trash",
         { paths: items.slice(start, start + 500).map((item) => item.path) },
         OPERATION_TIMEOUT_MS,
+        machine,
       );
       results.push(...answer.results);
     }
@@ -356,7 +326,7 @@ export async function moveToTrash(items: readonly PasteItem[]): Promise<void> {
     return;
   } finally {
     for (const from of new Set(items.map((item) => parentOf(item.path) ?? "/"))) {
-      refreshListing(from);
+      refreshListing(from, machine);
     }
   }
   const failures = failuresOf(results);
@@ -365,21 +335,26 @@ export async function moveToTrash(items: readonly PasteItem[]): Promise<void> {
     state: failures.length === 0 ? "done" : "failed",
     summary:
       failures.length === 0
-        ? `Moved ${items.length === 1 ? what : plural(done, "item")} to the Trash on your Mac`
+        ? `Moved ${items.length === 1 ? what : plural(done, "item")} to the Trash on ${machineName(machine)}`
         : `Moved ${done} of ${plural(results.length, "item")} to the Trash. Your Mac couldn’t move the rest:`,
     failures,
   });
 }
 
 /** Zips a directory on the Mac, then fetches the zip to this device. */
-export async function downloadFolder(path: string, skipHeavy: boolean): Promise<void> {
+export async function downloadFolder(
+  path: string,
+  skipHeavy: boolean,
+  machine: string = MAC,
+): Promise<void> {
   const name = baseName(path);
-  const id = begin("archive", `Zipping “${name}” on your Mac`);
+  const id = begin("archive", `Zipping “${name}” on ${machineName(machine)}`, machine);
   try {
     const result = await relay.request<FsArchiveResult>(
       "fs.archive",
       { path, skip_heavy: skipHeavy },
       OPERATION_TIMEOUT_MS,
+      machine,
     );
     const left = skipHeavy
       ? result.skipped === 0
@@ -390,20 +365,25 @@ export async function downloadFolder(path: string, skipHeavy: boolean): Promise<
       state: "done",
       summary: `Zipped “${name}”: ${formatSize(result.size)}${left}. Downloading it now.`,
     });
-    saveToDevice(result.path, result.name, result.size);
+    saveToDevice(result.path, result.name, result.size, machine);
   } catch (error) {
     finish(id, { state: "failed", summary: describeOperationFailure(error) });
   }
 }
 
 /** Unpacks a zip on the Mac into a new folder beside it, or in `destination`. */
-export async function extractHere(path: string, destination: string): Promise<void> {
-  const id = begin("extract", `Unpacking “${baseName(path)}”`);
+export async function extractHere(
+  path: string,
+  destination: string,
+  machine: string = MAC,
+): Promise<void> {
+  const id = begin("extract", `Unpacking “${baseName(path)}”`, machine);
   try {
     const result = await relay.request<FsExtractResult>(
       "fs.extract",
       { path, destination },
       OPERATION_TIMEOUT_MS,
+      machine,
     );
     finish(id, {
       state: "done",
@@ -413,7 +393,7 @@ export async function extractHere(path: string, destination: string): Promise<vo
   } catch (error) {
     finish(id, { state: "failed", summary: describeOperationFailure(error) });
   } finally {
-    refreshListing(destination);
+    refreshListing(destination, machine);
   }
 }
 

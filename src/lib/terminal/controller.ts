@@ -38,6 +38,8 @@ export type TapResult = "keyboard" | "handled";
 
 export type ControllerOptions = {
   sessionId: string;
+  /** The machine the terminal runs on. */
+  machine: string;
   scroller: HTMLElement;
   host: HTMLElement;
   touch: boolean;
@@ -95,7 +97,7 @@ export class TerminalController {
       },
       onScrolledUp: (scrolledUp) => this.set({ scrolledUp }),
     });
-    this.session = new TerminalSession(options.sessionId, this.surface);
+    this.session = new TerminalSession(options.sessionId, this.surface, options.machine);
     if (!options.touch) this.providePathLinks();
   }
 
@@ -108,7 +110,7 @@ export class TerminalController {
 
   start(): void {
     this.session.start();
-    prepareForPaths();
+    prepareForPaths(this.session.machine);
   }
 
   dispose(): void {
@@ -234,10 +236,11 @@ export class TerminalController {
       cell,
       this.cwd,
       !mouse && !this.surface.alternateScreen,
+      this.session.machine,
     );
-    const known = targets.length === 0 ? null : knownTarget(targets);
+    const known = targets.length === 0 ? null : knownTarget(targets, this.session.machine);
     if (known !== null && known !== "unknown") {
-      openPath(known.target, known.kind);
+      openPath(known.target, known.kind, this.session.machine);
       return "handled";
     }
     if (known === null) {
@@ -256,10 +259,10 @@ export class TerminalController {
     const count = this.tapCount;
     // The shortest reading is the one sure to be under the finger; longer ones are guesses.
     this.set({ checking: targets[targets.length - 1].cells });
-    const found = await findTarget(targets);
+    const found = await findTarget(targets, this.session.machine);
     if (count !== this.tapCount) return;
     this.set({ checking: null });
-    if (found) openPath(found.target, found.kind);
+    if (found) openPath(found.target, found.kind, this.session.machine);
     else if (orClick) this.surface.click(orClick);
   }
 
@@ -272,9 +275,11 @@ export class TerminalController {
     }
     const path = fileUrlPath(uri);
     if (path === null) return;
-    void findTarget([{ path, line: null, column: null, cells: [] }]).then((found) => {
-      if (found) openPath(found.target, found.kind);
-    });
+    void findTarget([{ path, line: null, column: null, cells: [] }], this.session.machine).then(
+      (found) => {
+        if (found) openPath(found.target, found.kind, this.session.machine);
+      },
+    );
   }
 
   /** With a mouse, paths are links that underline under the pointer and open with a click. */
@@ -297,9 +302,15 @@ export class TerminalController {
               },
               decorations: { pointerCursor: true, underline: true },
               activate: () => {
-                const targets = targetsAt(this.surface, first, this.cwd, false);
-                void findTarget(targets).then((hit) => {
-                  if (hit) openPath(hit.target, hit.kind);
+                const targets = targetsAt(
+                  this.surface,
+                  first,
+                  this.cwd,
+                  false,
+                  this.session.machine,
+                );
+                void findTarget(targets, this.session.machine).then((hit) => {
+                  if (hit) openPath(hit.target, hit.kind, this.session.machine);
                 });
               },
             },

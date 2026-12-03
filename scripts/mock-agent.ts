@@ -42,6 +42,9 @@
 // pull take longer than the relay waits for an ordinary request, and MOCK_GIT_SWITCH_DELAY_MS=65000
 // makes a switch of branch outlast the minute the client waits for one.
 //
+// MOCK_MACHINE=aws plays another machine than the Mac, beside a mock that plays the Mac and with
+// that machine's key: UUID session ids, other folder names, and preview ids that start with `aws-`.
+//
 // A `notify` event is sent on demand: press w (an agent waits), d (an agent has finished), c (a long
 // command has finished) or b (four in a second, to see the relay collapse them) in this console,
 // or write one of those words to the file the mock agent names at start (MOCK_NOTIFY_FILE), with a
@@ -63,6 +66,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -119,6 +123,19 @@ const WORKSPACE_CHANGED_MIN_INTERVAL_MS = 500;
 const NOTIFY_FILE = process.env.MOCK_NOTIFY_FILE ?? join(tmpdir(), "hako-mock-notify");
 const NOTIFY_FILE_POLL_MS = 400;
 const CLOSE_REPLACED = 4001;
+/**
+ * Set (`aws`) to play another machine than the Mac beside a mock that plays the Mac: session ids
+ * become UUIDs, as the machines guarantee, folders and the computer get other names, and preview
+ * ids start with `<machine>-`. Window, tab and pane ids stay as they are, so they collide with the
+ * other mock's on purpose.
+ */
+const MACHINE = process.env.MOCK_MACHINE ?? "";
+const MACHINE_FOLDER_NAMES: Record<string, string> = {
+  hako: "brandvox-dev",
+  "hako-remote": "brandvox-app",
+  Notes: "scratch",
+  "egehakan.com": "infra",
+};
 
 if (AGENT_KEY === "") {
   console.error("HAKO_AGENT_KEY is not set. Put it in .env or pass it in the environment.");
@@ -452,6 +469,7 @@ const automaticTitles = new Map<string, string>();
 let nextId = 1;
 
 function newId(prefix: string): string {
+  if (MACHINE !== "" && prefix === "sess") return randomUUID();
   return `${prefix}-${(nextId++).toString(36).padStart(4, "0")}`;
 }
 
@@ -592,6 +610,12 @@ function seedWorkspace(): Window[] {
 }
 
 const windows = seedWorkspace();
+if (MACHINE !== "") {
+  for (const window of windows) {
+    for (const folder of window.folders)
+      folder.name = MACHINE_FOLDER_NAMES[folder.name] ?? folder.name;
+  }
+}
 
 let lastChangeSentAt = 0;
 let changeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -684,9 +708,9 @@ type Method = (params: Record<string, unknown>) => unknown;
 
 const methods: Record<string, Method> = {
   "app.info": (): AppInfo => ({
-    name: "Ege’s MacBook Pro",
+    name: MACHINE === "" ? "Ege’s MacBook Pro" : `brandvox-dev (${MACHINE})`,
     version: "0.1.0-mock",
-    hostname: "eges-mbp.local",
+    hostname: MACHINE === "" ? "eges-mbp.local" : "ip-172-31-0-10",
     protocol: PROTOCOL_VERSION,
   }),
 

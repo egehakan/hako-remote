@@ -15,8 +15,10 @@ import {
 } from "@shared/notify";
 import { isPreviewId } from "@shared/previews";
 import { api, type PrefsChange } from "./api";
+import { isMachineId } from "@shared/protocol";
 import { relay } from "./connection";
-import { navigate, parseRoute, routes } from "./route";
+import { MAC, qualify } from "./machines";
+import { machineOf, navigate, parseRoute, routes } from "./route";
 import { workspaceStore } from "./workspace";
 
 /**
@@ -412,11 +414,12 @@ export const notifications = {
   },
 
   /** Takes away the notification of a terminal the owner is now looking at. */
-  async clearFor(sessionId: string): Promise<void> {
+  async clearFor(sessionId: string, machine: string = MAC): Promise<void> {
     if (snapshot.availability !== "granted" || !registration) return;
     try {
       const worker = await registration;
-      const shown = await worker.getNotifications({ tag: notifyTag(sessionId) });
+      const tag = notifyTag(notifySubject({ session_id: sessionId, machine }));
+      const shown = await worker.getNotifications({ tag });
       for (const notification of shown) notification.close();
     } catch {
       // Not every browser lists its notifications.
@@ -426,7 +429,8 @@ export const notifications = {
 
 // A tapped notification
 
-export type Arrival = { sessionId: string; tabId: string | null; at: number };
+/** `tabId` is a client id (`qualify`). */
+export type Arrival = { sessionId: string; machine: string; tabId: string | null; at: number };
 
 let arrival: Arrival | null = null;
 const arrivalListeners = new Set<() => void>();
@@ -452,6 +456,7 @@ function openFromNotification(target: {
   session_id?: unknown;
   tab_id?: unknown;
   preview_id?: unknown;
+  machine?: unknown;
 }): void {
   if (isPreviewId(target.preview_id)) {
     banners.dismissSubject(`preview:${target.preview_id}`);
@@ -459,15 +464,17 @@ function openFromNotification(target: {
     return;
   }
   if (typeof target.session_id !== "string" || target.session_id === "") return;
+  const machine = isMachineId(target.machine) ? target.machine : MAC;
   arrival = {
     sessionId: target.session_id,
-    tabId: typeof target.tab_id === "string" ? target.tab_id : null,
+    machine,
+    tabId: typeof target.tab_id === "string" ? qualify(machine, target.tab_id) : null,
     at: Date.now(),
   };
   for (const listener of arrivalListeners) listener();
   banners.dismissSession(arrival.sessionId);
-  navigate(routes.terminal(arrival.sessionId));
-  void workspaceStore.refresh();
+  navigate(routes.terminal(arrival.sessionId, machine));
+  void workspaceStore.refresh(machine);
 }
 
 function onWorkerMessage(event: MessageEvent): void {
@@ -545,13 +552,19 @@ relay.on("notify", (data) => {
   const notification = readNotify(data);
   if (notification === null) return;
   // The list shows the same agent's status; read it again so the two never disagree.
-  void workspaceStore.refresh();
+  void workspaceStore.refresh(notification.machine ?? MAC);
   const { prefs } = snapshot;
   if (prefs.muted || !prefs.kinds[notification.kind]) return;
   // Out of sight, the system's notification speaks; a banner nobody sees would only be stale.
   if (document.visibilityState !== "visible") return;
   const route = parseRoute(window.location.hash);
-  if (route.name === "terminal" && route.sessionId === notification.session_id) return;
+  if (
+    route.name === "terminal" &&
+    route.sessionId === notification.session_id &&
+    machineOf(route) === (notification.machine ?? MAC)
+  ) {
+    return;
+  }
   if (route.name === "preview" && route.id === notification.preview_id) return;
   const banner = { id: nextBannerId++, notification };
   // As on the device, a terminal (or a preview) has one notification: the newest.

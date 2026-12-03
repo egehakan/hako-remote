@@ -1,56 +1,125 @@
-// The workspace as the Mac last reported it, kept current by `workspace.changed`.
+// The workspace of every machine as each last reported it, kept current by `workspace.changed`.
+// The machines' windows are listed one after another, the Mac's first, with the ids of other
+// machines qualified (`qualify`) so that they cannot collide with the Mac's.
 
 import type { AgentStatus, Folder, Pane, Tab, Window, Workspace } from "@shared/protocol";
 import { relay } from "./connection";
+import { type MachineWindow, mergeWindows } from "./machine-ids";
+import { MAC, machinesOf } from "./machines";
+
+export type { MachineWindow };
 
 export type WorkspaceSnapshot = {
-  windows: Window[] | null;
-  /** Set when the Mac is online but the last `workspace.list` failed. */
+  windows: MachineWindow[] | null;
+  /** Set when a machine is online but its last `workspace.list` failed. */
   error: string | null;
-  /** When `windows` was last answered by the Mac, in milliseconds since the epoch; 0 before. */
+  /** When `windows` was last answered by a machine, in milliseconds since the epoch; 0 before. */
   loadedAt: number;
+  /** When each machine last answered `workspace.list`. */
+  loadedAtOf: Readonly<Record<string, number>>;
 };
 
-const EMPTY: WorkspaceSnapshot = { windows: null, error: null, loadedAt: 0 };
+const EMPTY: WorkspaceSnapshot = { windows: null, error: null, loadedAt: 0, loadedAtOf: {} };
 
+type MachineState = {
+  windows: Window[] | null;
+  error: string | null;
+  loadedAt: number;
+  inFlight: Promise<void> | null;
+  stale: boolean;
+};
+
+const machines = new Map<string, MachineState>();
 let snapshot: WorkspaceSnapshot = EMPTY;
-let inFlight: Promise<void> | null = null;
-let stale = false;
 const listeners = new Set<() => void>();
 
-function set(next: WorkspaceSnapshot): void {
-  snapshot = next;
+function publish(): void {
+  const order = machinesOf(relay.getSnapshot()).map((machine) => machine.id);
+  const states = [...machines.entries()];
+  snapshot =
+    states.length === 0
+      ? EMPTY
+      : {
+          windows: mergeWindows(order, new Map(states.map(([id, state]) => [id, state.windows]))),
+          error: states.find(([, state]) => state.error !== null)?.[1].error ?? null,
+          loadedAt: Math.max(0, ...states.map(([, state]) => state.loadedAt)),
+          loadedAtOf: Object.fromEntries(states.map(([id, state]) => [id, state.loadedAt])),
+        };
   for (const listener of listeners) listener();
 }
 
-async function load(): Promise<void> {
+function stateOf(machine: string): MachineState {
+  let state = machines.get(machine);
+  if (!state) {
+    state = { windows: null, error: null, loadedAt: 0, inFlight: null, stale: false };
+    machines.set(machine, state);
+  }
+  return state;
+}
+
+function isUp(machine: string): boolean {
+  return machinesOf(relay.getSnapshot()).some(
+    (candidate) => candidate.id === machine && candidate.online,
+  );
+}
+
+async function load(machine: string, state: MachineState): Promise<void> {
   try {
     do {
-      stale = false;
-      const result = await relay.request<Workspace>("workspace.list");
-      set({ windows: result.windows, error: null, loadedAt: Date.now() });
-    } while (stale);
+      state.stale = false;
+      const result = await relay.request<Workspace>("workspace.list", {}, undefined, machine);
+      if (machines.get(machine) !== state) return;
+      state.windows = result.windows;
+      state.error = null;
+      state.loadedAt = Date.now();
+      publish();
+    } while (state.stale);
   } catch (error) {
-    if (relay.getSnapshot().agent?.online) {
-      set({ ...snapshot, error: error instanceof Error ? error.message : "Failed" });
+    if (machines.get(machine) === state && isUp(machine)) {
+      state.error = error instanceof Error ? error.message : "Failed";
+      publish();
     }
   } finally {
-    inFlight = null;
+    state.inFlight = null;
   }
 }
 
-/** Resolves once the workspace reflects everything the Mac had announced when it was called. */
-function refresh(): Promise<void> {
+/**
+ * Resolves once the workspace of `machine`, or of every machine that is online, reflects
+ * everything it had announced when this was called.
+ */
+function refresh(machine?: string): Promise<void> {
+  if (machine === undefined) {
+    const online = machinesOf(relay.getSnapshot())
+      .filter((candidate) => candidate.online)
+      .map((candidate) => candidate.id);
+    return Promise.all(online.map((id) => refresh(id))).then(() => {});
+  }
+  const state = stateOf(machine);
   // An answer already on its way may predate the change that prompted this call, so ask again after.
-  if (inFlight) stale = true;
-  else inFlight = load();
-  return inFlight;
+  if (state.inFlight) state.stale = true;
+  else state.inFlight = load(machine, state);
+  return state.inFlight;
 }
 
-relay.on("workspace.changed", () => void refresh());
+function forget(machine: string): void {
+  if (!machines.delete(machine)) return;
+  publish();
+}
+
+relay.on("workspace.changed", (_data, machine) => void refresh(machine));
+// A relay from before machines tells about the Mac alone.
 relay.on("agent.status", (data) => {
-  if ((data as AgentStatus).online) void refresh();
-  else set(EMPTY);
+  if (relay.getSnapshot().machines !== null) return;
+  if ((data as AgentStatus).online) void refresh(MAC);
+  else forget(MAC);
+});
+// A machine that goes away takes its windows with it; the others stay.
+relay.on("agents.status", () => {
+  for (const machine of machinesOf(relay.getSnapshot())) {
+    if (machine.online) void refresh(machine.id);
+    else forget(machine.id);
+  }
 });
 
 export const workspaceStore = {
@@ -60,12 +129,16 @@ export const workspaceStore = {
   },
   getSnapshot: (): WorkspaceSnapshot => snapshot,
   refresh,
-  clear: () => set(EMPTY),
+  clear: () => {
+    machines.clear();
+    publish();
+  },
 };
 
-export type TabLocation = { window: Window; tab: Tab; folder: Folder | null };
+export type TabLocation = { window: MachineWindow; tab: Tab; folder: Folder | null };
 
-export function findTab(windows: Window[] | null, tabId: string): TabLocation | null {
+/** `tabId` is a client id (`qualify`). */
+export function findTab(windows: MachineWindow[] | null, tabId: string): TabLocation | null {
   for (const window of windows ?? []) {
     const tab = window.tabs.find((candidate) => candidate.id === tabId);
     if (tab) {
@@ -78,8 +151,8 @@ export function findTab(windows: Window[] | null, tabId: string): TabLocation | 
 
 export type TerminalLocation = TabLocation & { pane: Pane; sessionId: string };
 
-/** Every terminal on the Mac, in the order the workspace list shows them. */
-export function listTerminals(windows: Window[] | null): TerminalLocation[] {
+/** Every terminal of every machine, in the order the workspace list shows them. */
+export function listTerminals(windows: MachineWindow[] | null): TerminalLocation[] {
   const terminals: TerminalLocation[] = [];
   for (const window of windows ?? []) {
     // The list shows a window's folders first and its loose tabs after them.

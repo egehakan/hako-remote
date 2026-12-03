@@ -38,6 +38,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { readMode, useMacBrowserSupport, type ViewerMode, writeMode } from "@/lib/browser/support";
 import { describeFailure, NEEDS_NEWER_HAKO } from "@/lib/errors";
 import { useConnection } from "@/lib/hooks";
+import { useMachine } from "@/lib/machines";
 import { previewTicket, restartPreview, usePreviews } from "@/lib/previews/store";
 import {
   fitScale,
@@ -275,6 +276,7 @@ function ViewerState({
 }
 
 function NotRunning({ preview }: { preview: Preview }) {
+  const machine = useMachine();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const restart = async () => {
@@ -293,7 +295,7 @@ function NotRunning({ preview }: { preview: Preview }) {
       variant="secondary"
       size="touch"
       nativeButton={false}
-      render={<a href={routes.terminal(preview.session_id)} />}
+      render={<a href={routes.terminal(preview.session_id, machine)} />}
     >
       <ScrollTextIcon data-icon="inline-start" />
       Show logs

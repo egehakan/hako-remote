@@ -28,6 +28,7 @@ import { describeOperationFailure } from "@/lib/files/operations";
 import { joinPath, parentOf } from "@/lib/files/paths";
 import type { PasteChoice, PasteItem } from "@/lib/files/paste-plan";
 import { refreshListing, toFsError } from "@/lib/files/store";
+import { useMachine } from "@/lib/machines";
 import { tildify } from "@/lib/paths";
 import { splitName } from "@shared/transfers";
 
@@ -74,6 +75,7 @@ function NameForm({ task, siblings, onClose, onDone }: NameDialogProps & { task:
   const fieldId = useId();
   const noteId = useId();
   const directory = renaming ? (parentOf(task.path) ?? "/") : task.directory;
+  const machine = useMachine();
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -94,19 +96,27 @@ function NameForm({ task, siblings, onClose, onDone }: NameDialogProps & { task:
       let path: string;
       if (task.kind === "rename") {
         path = (
-          await relay.request<FsRenameResult>("fs.rename", { path: task.path, name: check.name })
+          await relay.request<FsRenameResult>(
+            "fs.rename",
+            { path: task.path, name: check.name },
+            undefined,
+            machine,
+          )
         ).path;
       } else {
         path = joinPath(task.directory, check.name);
-        if (task.kind === "new-folder") await relay.request("fs.mkdir", { path });
-        else await relay.request<FsCreateFileResult>("fs.create_file", { path });
+        if (task.kind === "new-folder") {
+          await relay.request("fs.mkdir", { path }, undefined, machine);
+        } else {
+          await relay.request<FsCreateFileResult>("fs.create_file", { path }, undefined, machine);
+        }
       }
-      refreshListing(directory);
+      refreshListing(directory, machine);
       onDone(task, path);
     } catch (error) {
       setBusy(false);
       // Something of that name may have appeared on the Mac since the list was read.
-      if (toFsError(error).code === "conflict") refreshListing(directory);
+      if (toFsError(error).code === "conflict") refreshListing(directory, machine);
       setProblem(
         toFsError(error).code === "conflict"
           ? `“${check.name}” is already here.`

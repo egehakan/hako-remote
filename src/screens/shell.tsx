@@ -28,9 +28,11 @@ import { WorkspaceList } from "@/components/workspace-list";
 import { activateTab, closeTab, createTab } from "@/lib/actions";
 import { describeFailure, NEEDS_NEWER_HAKO } from "@/lib/errors";
 import { useFolderSupport } from "@/lib/folder-support";
-import { useConnection, useWorkspace } from "@/lib/hooks";
+import { useRelaySnapshot, useWorkspace } from "@/lib/hooks";
+import { MAC, MachineScope, onlineMachines } from "@/lib/machines";
+import { MachineOfflineLines } from "@/components/machine-tag";
 import { arrivals, notifications } from "@/lib/notifications";
-import { type Area, areaOf, navigate, routes, useRoute } from "@/lib/route";
+import { type Area, areaOf, machineOf, navigate, routes, useRoute } from "@/lib/route";
 import { cn } from "@/lib/utils";
 import { findTab, listTerminals } from "@/lib/workspace";
 import { AccountScreen } from "@/screens/account";
@@ -54,8 +56,10 @@ type ShellProps = { email: string; onLoggedOut: () => void };
  */
 export function Shell({ email, onLoggedOut }: ShellProps) {
   const route = useRoute();
-  const { link, agent } = useConnection();
-  const { windows, error, loadedAt } = useWorkspace();
+  const snapshot = useRelaySnapshot();
+  const { link } = snapshot;
+  const up = onlineMachines(snapshot);
+  const { windows, error, loadedAt, loadedAtOf } = useWorkspace();
   const arrival = useSyncExternalStore(arrivals.subscribe, arrivals.getSnapshot);
   const [notice, setNotice] = useState<string | null>(null);
   const [creatingIn, setCreatingIn] = useState<string | null>(null);
@@ -66,9 +70,15 @@ export function Shell({ email, onLoggedOut }: ShellProps) {
   const folderSupport = useFolderSupport();
   const folderNoteId = useId();
 
-  const online = link === "open" && agent?.online === true;
-  const offline = link === "open" && agent?.online === false;
+  // The list holds every machine's items: it is usable while any machine is online.
+  const online = link === "open" && up.length > 0;
+  const offline =
+    link === "open" &&
+    (snapshot.machines !== null ? up.length === 0 : snapshot.agent?.online === false);
+  /** Where a new tab outside folders opens: the Mac, or the first machine online without it. */
+  const newTabMachine = up.includes(MAC) ? MAC : (up[0] ?? MAC);
   const area = areaOf(route);
+  const routeMachine = machineOf(route);
   const openSessionId = route.name === "terminal" ? route.sessionId : null;
   // Read during render on purpose: the links of the navigation are built from it.
   const resume = useRef<Partial<Record<Area, string>>>({});
@@ -76,27 +86,34 @@ export function Shell({ email, onLoggedOut }: ShellProps) {
   const selectedTabId = useMemo(() => {
     if (route.name === "tab") return route.tabId;
     if (openSessionId === null) return null;
-    const open = listTerminals(windows).find((terminal) => terminal.sessionId === openSessionId);
+    const open = listTerminals(windows).find(
+      (terminal) =>
+        terminal.sessionId === openSessionId && terminal.window.machine === routeMachine,
+    );
     return open?.tab.id ?? null;
-  }, [route, openSessionId, windows]);
+  }, [route, openSessionId, routeMachine, windows]);
 
   const openTab = useCallback((tab: Tab) => {
     setNotice(null);
     activateTab(tab.id).catch((failure) => setNotice(describeFailure(failure)));
   }, []);
 
-  const newTab = useCallback(async (folderId?: string) => {
-    setNotice(null);
-    setCreatingIn(folderId ?? LOOSE);
-    try {
-      // Straight into the new terminal: that is what it was opened for.
-      navigate(routes.terminal((await createTab(folderId)).session_id));
-    } catch (failure) {
-      setNotice(describeFailure(failure));
-    } finally {
-      setCreatingIn(null);
-    }
-  }, []);
+  const newTab = useCallback(
+    async (folderId?: string) => {
+      setNotice(null);
+      setCreatingIn(folderId ?? LOOSE);
+      try {
+        // Straight into the new terminal, on the folder's machine: that is what it was opened for.
+        const created = await createTab(folderId, newTabMachine);
+        navigate(routes.terminal(created.session_id, created.machine));
+      } catch (failure) {
+        setNotice(describeFailure(failure));
+      } finally {
+        setCreatingIn(null);
+      }
+    },
+    [newTabMachine],
+  );
 
   const askToClose = useCallback((tab: Tab) => {
     setClosing(tab);
@@ -143,9 +160,10 @@ export function Shell({ email, onLoggedOut }: ShellProps) {
   // A tapped notification opens its terminal. Once the Mac has listed its workspace again, a
   // terminal that is no longer there gives way to what its tab still holds, or to the workspace.
   useEffect(() => {
-    if (arrival === null || !online || windows === null || loadedAt < arrival.at) return;
+    if (arrival === null || !online || windows === null) return;
+    if ((loadedAtOf[arrival.machine] ?? loadedAt) < arrival.at) return;
     arrivals.clear();
-    if (openSessionId !== arrival.sessionId) return;
+    if (openSessionId !== arrival.sessionId || routeMachine !== arrival.machine) return;
     if (listTerminals(windows).some((terminal) => terminal.sessionId === arrival.sessionId)) return;
     const tab = arrival.tabId === null ? null : findTab(windows, arrival.tabId);
     if (tab) {
@@ -154,12 +172,12 @@ export function Shell({ email, onLoggedOut }: ShellProps) {
       navigate(routes.workspace, { replace: true });
       setNotice("The terminal that notification was about isn’t open any more.");
     }
-  }, [arrival, online, windows, loadedAt, openSessionId]);
+  }, [arrival, online, windows, loadedAt, loadedAtOf, openSessionId, routeMachine]);
 
   // Looking at a terminal answers its notification, so the one on the device can go.
   useEffect(() => {
-    if (openSessionId !== null) void notifications.clearFor(openSessionId);
-  }, [openSessionId]);
+    if (openSessionId !== null) void notifications.clearFor(openSessionId, routeMachine);
+  }, [openSessionId, routeMachine]);
 
   const actions = useMemo<WorkspaceActions>(
     () => ({
@@ -200,6 +218,7 @@ export function Shell({ email, onLoggedOut }: ShellProps) {
             >
               <MacHeader />
               <main className="flex-1 overflow-y-auto overscroll-contain px-safe py-4">
+                <MachineOfflineLines className="mb-3" />
                 {notice || error ? (
                   <Alert variant="destructive" className="mb-4">
                     <CircleAlertIcon />
@@ -273,17 +292,23 @@ export function Shell({ email, onLoggedOut }: ShellProps) {
                 route.name === "workspace" && "narrow:hidden",
               )}
             >
-              {route.name === "terminal" ? (
-                <LoadBoundary>
-                  <Suspense fallback={<TerminalLoading />}>
-                    <TerminalScreen key={route.sessionId} sessionId={route.sessionId} />
-                  </Suspense>
-                </LoadBoundary>
-              ) : route.name === "tab" ? (
-                <TabDetail tabId={route.tabId} />
-              ) : (
-                <NothingSelected />
-              )}
+              <MachineScope machine={routeMachine}>
+                {route.name === "terminal" ? (
+                  <LoadBoundary>
+                    <Suspense fallback={<TerminalLoading />}>
+                      <TerminalScreen
+                        key={`${routeMachine}:${route.sessionId}`}
+                        sessionId={route.sessionId}
+                        machine={routeMachine}
+                      />
+                    </Suspense>
+                  </LoadBoundary>
+                ) : route.name === "tab" ? (
+                  <TabDetail tabId={route.tabId} />
+                ) : (
+                  <NothingSelected />
+                )}
+              </MachineScope>
             </div>
           </>
         ) : route.name === "files" || route.name === "dir" || route.name === "file" ? (

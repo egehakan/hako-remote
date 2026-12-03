@@ -16,6 +16,7 @@ import type {
   BrowserViewport,
 } from "@shared/browser";
 import { relay, RpcFailure } from "@/lib/connection";
+import { isOnline, MAC } from "@/lib/machines";
 import { dialogAfterClosed, dialogAfterState, type OpenDialog, openDialog } from "./dialogs";
 import { type DownloadItem, markStalled, mergeDownload, nextStallAt } from "./downloads";
 import { FramePipeline } from "./frames";
@@ -65,10 +66,7 @@ const CONSOLE_KEPT = 300;
 const NO_CHROME = /chrome/i;
 const NOT_THERE = /not (?:be )?(?:installed|found)/i;
 
-const isUp = () => {
-  const { link, agent } = relay.getSnapshot();
-  return link === "open" && agent?.online === true;
-};
+const isUp = (machine: string) => isOnline(relay.getSnapshot(), machine);
 
 /** The sentence for the owner from a failed request, or a fallback. */
 function messageOf(error: unknown, fallback: string): string {
@@ -103,7 +101,11 @@ export class MacBrowserSession {
   private lastUrl: string | null = null;
   private stallTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(target: BrowserTarget, viewport: BrowserViewport) {
+  /** The machine whose browser this is. */
+  readonly machine: string;
+
+  constructor(target: BrowserTarget, viewport: BrowserViewport, machine: string = MAC) {
+    this.machine = machine;
     this.target = target;
     this.viewport = viewport;
     this.pipeline = new FramePipeline<ImageBitmap>({
@@ -116,7 +118,7 @@ export class MacBrowserSession {
       draw: (bitmap, frame) => this.draw(bitmap, frame),
       release: (bitmap) => bitmap.close(),
       ack: (bid, frame) => {
-        if (bid === this.snapshot.bid) relay.notify("browser.ack", { bid, frame });
+        if (bid === this.snapshot.bid) relay.notify("browser.ack", { bid, frame }, this.machine);
       },
     });
   }
@@ -137,30 +139,37 @@ export class MacBrowserSession {
       relay.onBrowserFrame((frame) => {
         if (frame.bid === this.snapshot.bid) this.pipeline.push(frame);
       }),
-      relay.on("browser.state", (data) => {
+      relay.on("browser.state", (data, machine) => {
+        if (machine !== this.machine) return;
         if (!mine(data)) return;
         const state = data as BrowserState;
         if (state.url) this.lastUrl = state.url;
         this.set({ state, dialog: dialogAfterState(this.snapshot.dialog, state, Date.now()) });
       }),
-      relay.on("browser.dialog", (data) => {
+      relay.on("browser.dialog", (data, machine) => {
+        if (machine !== this.machine) return;
         if (!mine(data)) return;
         this.set({ dialog: openDialog(data as BrowserDialog, this.snapshot.state, Date.now()) });
       }),
-      relay.on("browser.dialog_closed", (data) => {
+      relay.on("browser.dialog_closed", (data, machine) => {
+        if (machine !== this.machine) return;
         if (!mine(data)) return;
         this.set({ dialog: dialogAfterClosed(this.snapshot.dialog, data as BrowserDialogClosed) });
       }),
-      relay.on("browser.picker", (data) => {
+      relay.on("browser.picker", (data, machine) => {
+        if (machine !== this.machine) return;
         if (mine(data)) this.set({ picker: data as BrowserPicker });
       }),
-      relay.on("browser.file_chooser", (data) => {
+      relay.on("browser.file_chooser", (data, machine) => {
+        if (machine !== this.machine) return;
         if (mine(data)) this.set({ chooser: data as BrowserFileChooser });
       }),
-      relay.on("browser.download", (data) => {
+      relay.on("browser.download", (data, machine) => {
+        if (machine !== this.machine) return;
         if (mine(data)) this.addDownload(data as BrowserDownload);
       }),
-      relay.on("browser.console", (data) => {
+      relay.on("browser.console", (data, machine) => {
+        if (machine !== this.machine) return;
         if (!mine(data)) return;
         const item: ConsoleItem = {
           ...(data as BrowserConsole),
@@ -169,7 +178,8 @@ export class MacBrowserSession {
         };
         this.set({ console: [...this.snapshot.console, item].slice(-CONSOLE_KEPT) });
       }),
-      relay.on("browser.closed", (data) => {
+      relay.on("browser.closed", (data, machine) => {
+        if (machine !== this.machine) return;
         if (!mine(data)) return;
         const reason = (data as { reason?: unknown }).reason;
         this.lose("ended", typeof reason === "string" ? reason : null);
@@ -190,7 +200,7 @@ export class MacBrowserSession {
   private readonly onPageHide = (): void => {
     const bid = this.snapshot.bid;
     if (bid === null) return;
-    void relay.request("browser.close", { bid }).catch(() => {});
+    void relay.request("browser.close", { bid }, undefined, this.machine).catch(() => {});
     this.lose("waiting", null);
   };
 
@@ -203,7 +213,8 @@ export class MacBrowserSession {
     this.stops = [];
     this.pipeline.reset();
     const bid = this.snapshot.bid;
-    if (bid !== null) void relay.request("browser.close", { bid }).catch(() => {});
+    if (bid !== null)
+      void relay.request("browser.close", { bid }, undefined, this.machine).catch(() => {});
     this.listeners.clear();
   }
 
@@ -285,7 +296,12 @@ export class MacBrowserSession {
   async copy(): Promise<string> {
     const bid = this.snapshot.bid;
     if (bid === null) throw new RpcFailure("disconnected", "The browser is not open");
-    const result = await relay.request<{ text: string }>("browser.copy", { bid });
+    const result = await relay.request<{ text: string }>(
+      "browser.copy",
+      { bid },
+      undefined,
+      this.machine,
+    );
     return typeof result?.text === "string" ? result.text : "";
   }
 
@@ -322,7 +338,7 @@ export class MacBrowserSession {
       this.queue = [];
       return;
     }
-    relay.notify("browser.input", { bid, events: this.queue });
+    relay.notify("browser.input", { bid, events: this.queue }, this.machine);
     this.queue = [];
   }
 
@@ -331,14 +347,14 @@ export class MacBrowserSession {
     const attempt = ++this.opening;
     this.pipeline.reset();
     this.set({
-      phase: isUp() ? "starting" : "waiting",
+      phase: isUp(this.machine) ? "starting" : "waiting",
       message: null,
       bid: null,
       dialog: null,
       picker: null,
       chooser: null,
     });
-    if (!isUp()) return;
+    if (!isUp(this.machine)) return;
     const where =
       this.lastUrl !== null
         ? { url: this.lastUrl }
@@ -350,9 +366,12 @@ export class MacBrowserSession {
         "browser.open",
         { ...where, viewport: this.viewport },
         OPEN_TIMEOUT_MS,
+        this.machine,
       );
       if (attempt !== this.opening || this.disposed) {
-        void relay.request("browser.close", { bid: result.bid }).catch(() => {});
+        void relay
+          .request("browser.close", { bid: result.bid }, undefined, this.machine)
+          .catch(() => {});
         return;
       }
       const active = result.tabs.find((tab) => tab.active) ?? result.tabs[0];
@@ -412,7 +431,7 @@ export class MacBrowserSession {
 
   private onLink(): void {
     const phase = this.snapshot.phase;
-    if (!isUp()) {
+    if (!isUp(this.machine)) {
       // The relay closes this client's sessions when its connection drops, and the Mac's end with
       // the Mac's connection; either way this one is gone.
       if (phase === "live" || phase === "starting") this.lose("waiting", null);
@@ -425,7 +444,7 @@ export class MacBrowserSession {
     const bid = this.snapshot.bid;
     if (bid === null) return;
     try {
-      await relay.request(method, { bid, ...params });
+      await relay.request(method, { bid, ...params }, undefined, this.machine);
     } catch (error) {
       // For a method that names nothing but the session, `not_found` means the Mac no longer has
       // it; for the others it may be a tab, a picker or a file chooser that has gone.

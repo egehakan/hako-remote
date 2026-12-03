@@ -25,11 +25,18 @@ import { renameFolder, renameTab } from "@/lib/actions";
 import { RpcFailure } from "@/lib/connection";
 import { describeFailure, NEEDS_NEWER_HAKO } from "@/lib/errors";
 import { tildify } from "@/lib/paths";
+import { MAC, machineOfId } from "@/lib/machines";
 import { renameSupport, useRenameSupport } from "@/lib/probe";
 import { navigate, routes } from "@/lib/route";
 
 /** What a menu or the rename dialog is about. It stays set while the sheet slides away. */
 export type MenuTarget = { kind: "tab"; tab: Tab } | { kind: "folder"; folder: Folder };
+
+/** The machine a menu's tab or folder is on, from its client id. */
+export function machineOfTarget(target: MenuTarget | null): string {
+  if (target === null) return MAC;
+  return machineOfId(target.kind === "tab" ? target.tab.id : target.folder.id);
+}
 
 type ItemMenuProps = {
   target: MenuTarget | null;
@@ -83,7 +90,7 @@ export function ItemMenu({ target, open, onOpenChange, onRename }: ItemMenuProps
                 label="Show in Files"
                 onClick={() => {
                   close();
-                  navigate(routes.dir(target.folder.directory));
+                  navigate(routes.dir(target.folder.directory, machineOfTarget(target)));
                 }}
               />
             ) : (
@@ -183,7 +190,7 @@ function RenameForm({ target, onClose }: { target: MenuTarget; onClose: () => vo
       onClose();
     } catch (error) {
       if (error instanceof RpcFailure && error.code === "not_supported") {
-        renameSupport.unsupported();
+        renameSupport.unsupported(machineOfTarget(target));
       }
       setBusy(null);
       setProblem(

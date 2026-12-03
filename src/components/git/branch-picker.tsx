@@ -43,6 +43,7 @@ import { useMergeSupport } from "@/lib/probe";
 import { navigate, routes } from "@/lib/route";
 import { useVisibleViewport } from "@/lib/terminal/viewport";
 import { cn } from "@/lib/utils";
+import { useMachine } from "@/lib/machines";
 
 // A placeholder is drawn in the muted colour, which on a sheet is the colour of the sheet itself.
 const SURFACE = "flex flex-col gap-0 overflow-hidden [--muted:var(--input)]";
@@ -374,6 +375,7 @@ const BranchRow = memo(function BranchRow({
   onMerge,
   onClose,
 }: BranchRowProps) {
+  const machine = useMachine();
   const held = branch.worktree !== null;
   const remote = branch.kind === "remote";
   const Icon = current ? CheckIcon : held ? LockIcon : remote ? CloudIcon : GitBranchIcon;
@@ -474,7 +476,7 @@ const BranchRow = memo(function BranchRow({
             className="mr-2 shrink-0 text-foreground"
             onClick={() => {
               onClose();
-              navigate(routes.repo(branch.worktree ?? ""));
+              navigate(routes.repo(branch.worktree ?? "", machine));
             }}
           >
             Open worktree

@@ -51,6 +51,8 @@ export type Attach = {
 
 type AttachOptions = {
   sessionId: string;
+  /** The machine of the terminal, whose uploads area the files go to. */
+  machine: string;
   /**
    * Writes a picture's path where the owner is typing. False when it could not be written, which
    * leaves the picture on the Mac and the chip offering to try again.
@@ -63,7 +65,7 @@ type AttachOptions = {
  * takes, sent to the uploads area of the Mac, and its path is then pasted, in the order the
  * pictures were picked. Nothing is typed for a picture that did not arrive.
  */
-export function useAttach({ sessionId, insert }: AttachOptions): Attach {
+export function useAttach({ sessionId, machine, insert }: AttachOptions): Attach {
   const group = attachGroup(sessionId);
   const items = useTransfers(group);
   const support = useTransferSupport();
@@ -124,6 +126,7 @@ export function useAttach({ sessionId, insert }: AttachOptions): Attach {
             source: sourceOf(prepared.blob),
             destination: { kind: "uploads" },
             name: prepared.name,
+            machine,
             onDone: arrived,
           });
         } catch (error) {

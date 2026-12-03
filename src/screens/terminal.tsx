@@ -18,6 +18,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { AgentBadge } from "@/components/agent-badge";
+import { MachineTag } from "@/components/machine-tag";
 import { useAttach } from "@/components/terminal/attach";
 import { DirectInput, type DirectInputHandle } from "@/components/terminal/direct-input";
 import { KeyBar } from "@/components/terminal/key-bar";
@@ -81,7 +82,14 @@ function layoutFor(prefs: TerminalPrefs, look: TerminalLook, touch: boolean): Su
  * One terminal on the Mac, live: its screen, and under it the keys and the message box that make
  * it usable from a phone.
  */
-export default function TerminalScreen({ sessionId }: { sessionId: string }) {
+export default function TerminalScreen({
+  sessionId,
+  machine,
+}: {
+  sessionId: string;
+  /** The machine the terminal runs on. */
+  machine: string;
+}) {
   const [touch] = useState(isTouchDevice);
   const { windows } = useWorkspace();
   const { canAct, openTab, askToClose, notice, dismissNotice } = useWorkspaceActions();
@@ -111,7 +119,10 @@ export default function TerminalScreen({ sessionId }: { sessionId: string }) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
 
   const terminals = useMemo(() => listTerminals(windows), [windows]);
-  const listed = terminals.find((terminal) => terminal.sessionId === sessionId) ?? null;
+  const listed =
+    terminals.find(
+      (terminal) => terminal.sessionId === sessionId && terminal.window.machine === machine,
+    ) ?? null;
   // While the Mac is offline there is no workspace, but the frozen screen still has a name.
   const [lastListed, setLastListed] = useState(listed);
   if (listed !== null && listed !== lastListed) setLastListed(listed);
@@ -123,6 +134,7 @@ export default function TerminalScreen({ sessionId }: { sessionId: string }) {
     if (!scroller.current || !host.current) return;
     const created = new TerminalController({
       sessionId,
+      machine,
       scroller: scroller.current,
       host: host.current,
       touch,
@@ -135,7 +147,7 @@ export default function TerminalScreen({ sessionId }: { sessionId: string }) {
       created.dispose();
       setController(null);
     };
-  }, [sessionId, touch]);
+  }, [sessionId, machine, touch]);
 
   useEffect(() => controller?.surface.setLook(look), [controller, look]);
 
@@ -177,7 +189,7 @@ export default function TerminalScreen({ sessionId }: { sessionId: string }) {
     },
     [controller],
   );
-  const attach = useAttach({ sessionId, insert: insertAttachment });
+  const attach = useAttach({ sessionId, machine, insert: insertAttachment });
 
   const toggleInputMode = () => {
     const next = prefs.inputMode === "message" ? "keys" : "message";
@@ -238,7 +250,7 @@ export default function TerminalScreen({ sessionId }: { sessionId: string }) {
     setSwitcherOpen(false);
     if (terminal.sessionId === sessionId) return;
     if (terminal.tab !== current?.tab) openTab(terminal.tab);
-    navigate(routes.terminal(terminal.sessionId), { replace: true });
+    navigate(routes.terminal(terminal.sessionId, terminal.window.machine), { replace: true });
   };
 
   const step = (offset: 1 | -1) => {
@@ -272,7 +284,7 @@ export default function TerminalScreen({ sessionId }: { sessionId: string }) {
           {panes.map((pane) => (
             <a
               key={pane.sessionId}
-              href={routes.terminal(pane.sessionId)}
+              href={routes.terminal(pane.sessionId, machine)}
               aria-current={pane.sessionId === sessionId ? "page" : undefined}
               className={cn(
                 "flex h-8 max-w-48 shrink-0 items-center rounded-md px-2.5 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/70",
@@ -283,7 +295,7 @@ export default function TerminalScreen({ sessionId }: { sessionId: string }) {
               translate="no"
               onClick={(event) => {
                 event.preventDefault();
-                navigate(routes.terminal(pane.sessionId), { replace: true });
+                navigate(routes.terminal(pane.sessionId, machine), { replace: true });
               }}
             >
               <span className="truncate">{pane.pane.title}</span>
@@ -512,6 +524,7 @@ function TerminalHeader({
           <span className="truncate text-[0.9375rem] leading-5 font-semibold tracking-[-0.01em]">
             {current ? current.tab.title : "Terminal"}
           </span>
+          {current ? <MachineTag machine={current.window.machine} /> : null}
           <ChevronsUpDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-faint" />
         </span>
         {current?.pane.cwd ? (
@@ -532,7 +545,7 @@ function TerminalHeader({
           aria-label="Files here"
           title="Files here"
           nativeButton={false}
-          render={<a href={routes.dir(current.pane.cwd)} />}
+          render={<a href={routes.dir(current.pane.cwd, current.window.machine)} />}
         >
           <FolderOpenIcon />
         </Button>

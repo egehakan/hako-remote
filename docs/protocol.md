@@ -2,7 +2,9 @@
 
 Three parties:
 
-- **Agent**: the Hako desktop app on the Mac. It dials out to the relay and never listens on the network.
+- **Agent**: the Hako desktop app on the Mac, or the agent of another machine (an AWS machine, say).
+  It dials out to the relay and never listens on the network. The relay holds one agent per
+  machine; see [Machines](#machines).
 - **Relay**: the server in this repo. It authenticates both sides and passes messages between them.
 - **Client**: the web app in a browser.
 
@@ -18,7 +20,7 @@ tunnels to the Mac over byte streams ([Previews](#previews-round-4)).
 
 | Path | Who | Auth |
 |---|---|---|
-| `GET /ws/agent` | Agent | `Authorization: Bearer <agent key>`. One agent at a time; a new connection replaces the old one. |
+| `GET /ws/agent` | Agent | `Authorization: Bearer <agent key>`. The key decides the machine ([Machines](#machines)). One agent per machine; a new connection replaces the old one of the same machine only. |
 | `GET /ws/client` | Client | Session cookie from `POST /api/login`, and an `Origin` header equal to the app's own origin. |
 
 A connection that fails these checks is refused during the HTTP upgrade, before any WebSocket
@@ -41,7 +43,7 @@ Close codes the relay uses:
 
 | Code | Sent to | Meaning |
 |---|---|---|
-| `4001` | Agent | Replaced by a newer agent connection. Wait 30 seconds before reconnecting, so two running apps do not take the slot from each other in a loop. |
+| `4001` | Agent | Replaced by a newer agent connection of the same machine. Wait 30 seconds before reconnecting, so two running apps do not take the slot from each other in a loop. |
 | `4401` | Client | The login session ended (logout, password change elsewhere, or expiry). Log in again. |
 
 A text or binary frame larger than 8 MB closes the connection.
@@ -147,12 +149,82 @@ the new snapshot. The relay forwards the frame untouched to the clients subscrib
 
 | Event | Data | When |
 |---|---|---|
-| `agent.status` | `{ online, name?, version?, hostname? }` | Sent to a client when it connects, and to all clients when the agent connects or drops. |
+| `agents.status` | `{ machines: [{ id, label, online, since, name?, version?, hostname? }] }` | Every machine the relay holds ([Machines](#machines)). Sent to a client when it connects, before `agent.status`, and to all clients whenever any machine connects or drops. |
+| `agent.status` | `{ online, name?, version?, hostname? }` | The Mac (machine `mac`) alone, as before there were several machines. Sent to a client when it connects, and to all clients when the Mac's agent connects or drops. |
 
 `name`, `version` and `hostname` come from the agent: as soon as it connects the relay sends it
 `app.info`, and announces `online: true` with those fields when the answer arrives. If there is no
 answer within 5 seconds the relay announces `online: true` without them. When a new agent connection
 replaces an old one, clients see `online: false` followed by `online: true`.
+
+## Machines
+
+The relay holds several machines, each with one agent: the Mac (machine `mac`) and others, such as
+an AWS machine (`aws`). A machine id is 1 to 32 characters of `[a-z0-9-]`.
+
+### Keys and labels
+
+| Variable | Example | Meaning |
+|---|---|---|
+| `HAKO_AGENT_KEYS` | `mac=<key>,aws=<key>` | One key per machine. |
+| `HAKO_AGENT_KEY` | `<key>` | The legacy key, which is the Mac's. Both variables may be set; at least one key is needed. |
+| `HAKO_MACHINE_LABELS` | `mac=Mac,aws=AWS` | What clients call each machine. Without one a machine is called by its id, the Mac "Mac". |
+
+Every key is at least 24 characters, and a key may be given once (to one machine). The agent does
+not say which machine it is: the key it connects with decides it, and an agent never learns about
+the other machines. A new connection replaces the old one only of the same machine, with `4001` as
+before. Everything the relay keeps for an agent (the requests it owes, its byte streams, previews,
+browser sessions, terminal subscriptions, orphan bookkeeping) is kept per machine, and when one
+machine's agent drops only that machine's requests fail and only its subscriptions end.
+
+### Requests, notifications, answers and events
+
+- A client puts `machine` beside `params` (and beside `timeout_ms`) on any `req` or `ntf`. Without
+  it the frame is for the Mac, exactly as before. The relay takes the field off before forwarding:
+  the agent sees the same frame as ever.
+- A request for a machine the relay does not hold, or whose agent is offline, fails at once with
+  `agent_offline` and `machine` in the error: `{ code: "agent_offline", message, machine }`. A
+  notification for such a machine is dropped.
+- Every `res` and `evt` that came from an agent reaches the client with a top-level `machine`
+  naming that agent's machine (`"mac"` for the Mac), whatever the agent wrote there. The relay's
+  own answers (a `timeout`, the `term.unsubscribe` answered for a session others still watch) and
+  its own events keep their shape.
+- Binary frames are unchanged. Terminal session ids are unique across machines (agents other than
+  the Mac use UUIDs), so a terminal output frame needs no machine; the relay still keys its
+  subscribers by machine and session. `term.subscribe` and the other terminal methods carry
+  `machine` like any request. Browser sessions (`browser.*`) are routed by `machine` too; an agent
+  without a browser answers `not_supported`.
+- The relay adds `features: ["machines"]` to every successful `app.info` answer it passes on.
+  `protocol` stays 1.
+
+### Status
+
+`agents.status` lists every machine the relay is configured with, the Mac first, also those whose
+agent never connected (`online: false`, `since: null`). `since` is when `online` last changed, in
+milliseconds since the epoch. `name`, `version` and `hostname` come from the machine's `app.info`,
+as for `agent.status`. The legacy `agent.status` keeps describing the Mac alone, so an older client
+sees just the Mac.
+
+### Notifications and previews
+
+- A `notify` from any agent goes through the same collapse rule. Its subject is
+  `<machine>:<session_id>` (or `<machine>:preview:<preview_id>`) for another machine than the Mac,
+  and stays `<session_id>` for the Mac, so the Mac's tags and push topics are what they were.
+- Preview ids of agents other than the Mac start with their machine id (`aws-…`), so preview
+  subdomains stay unique. The relay remembers which machine listed each preview id, and opens its
+  byte streams through that machine's agent; an id nobody lists yet is looked for on the machine
+  its prefix names, else on the Mac.
+
+### The client
+
+The web client shows every machine's windows, folders, tabs, files, repositories and previews in
+one list. Items of another machine than the Mac carry a small tag with its label, and a machine
+that goes offline takes its items with it while a line says "AWS offline" (or "Mac offline").
+Addresses of another machine name it first (`#/aws/tab/<id>`, `#/aws/t/<session>`,
+`#/aws/dir/<path>`, `#/aws/file/<path>`, `#/aws/git/r/<repo>`); addresses without a machine are the
+Mac's, so older bookmarks and notification links keep working. The client knows a relay holds
+several machines from its `agents.status`; against a relay that never sends one it shows the Mac
+alone and never sends `machine`.
 
 ## Methods
 
@@ -1625,8 +1697,9 @@ place of the older one instead of piling up: the `agent_done` of rule 4 replaces
 1. It reads and cleans the event, or drops it, as described above.
 2. It applies the collapse rule.
 3. It sends what is delivered to **every connected client** as an event of the same name, with the
-   cleaned fields and nothing else: `{ kind, title, body, session_id, tab_id }`, where `tab_id` is
-   a string or `null`. Unlike other events from the agent, a `notify` reaches the clients only
+   cleaned fields and nothing else: `{ kind, title, body, session_id, tab_id, machine? }`, where
+   `tab_id` is a string or `null` and `machine` names the machine of an agent other than the Mac
+   (left out for the Mac; an agent cannot set it). Unlike other events from the agent, a `notify` reaches the clients only
    through these three steps, never as the agent sent it.
 4. It sends it as a push message to **every stored subscription** whose login session is still
    valid, that is not muted, and that has this kind switched on.
@@ -1664,7 +1737,8 @@ type PushPayload = {
   session_id: string | null;   // null for a test
   tab_id: string | null;
   preview_id?: string;         // preview_ready only
-  tag: string;                 // "hako:" + session_id, "hako:preview:" + preview_id, or "hako:test"
+  machine?: string;            // another machine than the Mac; left out for the Mac
+  tag: string;                 // "hako:" + subject (below), or "hako:test"
 };
 ```
 
@@ -1673,7 +1747,8 @@ It is at most 3,072 bytes; a `body` that would make it longer is cut further.
 The client's service worker (`/sw.js`) shows a notification for every push it receives, also for
 one it cannot read (an iPhone withdraws the permission from an app that receives pushes without
 showing anything), with the `tag` as the notification's tag. On a tap it focuses an open window of
-the app and tells it which terminal to show, or opens the app at `/#/t/<session_id>`. The app reads
+the app and tells it which terminal to show (with its `machine`), or opens the app at
+`/#/t/<session_id>`, or `/#/<machine>/t/<session_id>` for another machine than the Mac. The app reads
 the workspace again and, when that terminal is gone, shows what its tab still holds if `tab_id`
 names a tab that is still open, and otherwise the workspace, with a line that says why. The worker
 answers no request and caches nothing.
@@ -2242,5 +2317,8 @@ and "not installed" or "not found" in it.
 
 ## Versioning
 
-`app.info.protocol` is 1. A method the agent does not know returns `not_supported`, so a newer client
+`app.info.protocol` is 1. Several machines ([Machines](#machines)) came without a new protocol
+number: a relay that holds them says so with `features: ["machines"]` in `app.info` and with the
+`agents.status` event; the fields it adds (`machine` on frames, errors and notifications) are ones
+an older client and an unmodified agent never see or can ignore. A method the agent does not know returns `not_supported`, so a newer client
 can run against an older app and hide what is missing.

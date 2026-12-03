@@ -3,6 +3,7 @@
 
 import type { FsRootsResult, FsStatResult } from "@shared/protocol";
 import { relay, RpcFailure } from "@/lib/connection";
+import { isOnline, MAC } from "@/lib/machines";
 import { homeDirectory, setHomeDirectory } from "@/lib/paths";
 import { navigate, routes } from "@/lib/route";
 import { fileUrlPath, resolvePath, WRAP_ROWS, wrappedPathsAt } from "./links";
@@ -23,72 +24,80 @@ const MAX_CHECKS = 6;
 const FOUND_FOR_MS = 60_000;
 const MISSING_FOR_MS = 15_000;
 
+/** What is at a path, by `<machine>\0<path>`. */
 const known = new Map<string, { kind: PathKind | null; at: number }>();
 const asking = new Map<string, Promise<PathKind | null>>();
-/** False once the Mac has said it cannot stat; taps then behave as they did before paths. */
-let statSupported = true;
-let homeAsked: Promise<void> | null = null;
-let statProbed = false;
-/** True once a terminal has been opened, after which every return of the Mac is prepared for. */
-let wanted = false;
+/** Machines that said they cannot stat; taps there behave as they did before paths. */
+const statUnsupported = new Set<string>();
+const homeAsked = new Map<string, Promise<void>>();
+const statProbed = new Set<string>();
+/** Machines a terminal has been opened on, after which every return of theirs is prepared for. */
+const wanted = new Set<string>();
 
-const isUp = () => {
-  const { link, agent } = relay.getSnapshot();
-  return link === "open" && agent?.online === true;
-};
+const keyOf = (machine: string, path: string) => `${machine}\u0000${path}`;
+const isUp = (machine: string) => isOnline(relay.getSnapshot(), machine);
 
-// Another Hako may be on the other end after the Mac has been away.
-let wasUp = isUp();
+// Another app may be on the other end after a machine has been away.
+const wasUp = new Map<string, boolean>();
 relay.subscribe(() => {
-  const up = isUp();
-  if (up === wasUp) return;
-  wasUp = up;
-  if (up) {
-    if (wanted) prepareForPaths();
-    return;
+  for (const machine of wanted) {
+    const up = isUp(machine);
+    if (up === (wasUp.get(machine) ?? false)) continue;
+    wasUp.set(machine, up);
+    if (up) {
+      prepareForPaths(machine);
+      continue;
+    }
+    for (const key of [...known.keys()]) {
+      if (key.startsWith(keyOf(machine, ""))) known.delete(key);
+    }
+    statUnsupported.delete(machine);
+    statProbed.delete(machine);
+    homeAsked.delete(machine);
   }
-  known.clear();
-  statSupported = true;
-  statProbed = false;
-  homeAsked = null;
 });
 
 /**
- * Gets ready for taps on paths: learns the Mac's home directory, and whether it can say what is at
- * a path (an app from before round 1 cannot, and a first tap would otherwise be lost finding out).
- * Done again each time the Mac comes back.
+ * Gets ready for taps on paths of a machine: learns its home directory, and whether it can say
+ * what is at a path (an app from before round 1 cannot, and a first tap would otherwise be lost
+ * finding out). Done again each time the machine comes back.
  */
-export function prepareForPaths(): void {
-  wanted = true;
-  if (!isUp()) return;
-  void learnHome();
-  if (statProbed) return;
-  statProbed = true;
-  relay.request("fs.stat", { path: "?" }).catch((error) => {
+export function prepareForPaths(machine: string = MAC): void {
+  wanted.add(machine);
+  if (!isUp(machine)) return;
+  wasUp.set(machine, true);
+  void learnHome(machine);
+  if (statProbed.has(machine)) return;
+  statProbed.add(machine);
+  relay.request("fs.stat", { path: "?" }, undefined, machine).catch((error) => {
     if (!(error instanceof RpcFailure)) return;
-    if (error.code === "not_supported") statSupported = false;
-    else if (error.code !== "bad_request") statProbed = false;
+    if (error.code === "not_supported") statUnsupported.add(machine);
+    else if (error.code !== "bad_request") statProbed.delete(machine);
   });
 }
 
-/** Asks the Mac for its home directory once per connection: another Mac may be on the other end. */
-function learnHome(): Promise<void> {
-  homeAsked ??= relay
-    .request<FsRootsResult>("fs.roots")
-    .then((roots) => setHomeDirectory(roots.home ?? null))
-    .catch(() => {
-      homeAsked = null;
-    });
-  return homeAsked;
+/** Asks a machine for its home directory once per connection: another app may be there now. */
+function learnHome(machine: string): Promise<void> {
+  let asked = homeAsked.get(machine);
+  if (!asked) {
+    asked = relay
+      .request<FsRootsResult>("fs.roots", {}, undefined, machine)
+      .then((roots) => setHomeDirectory(roots.home ?? null, machine))
+      .catch(() => {
+        homeAsked.delete(machine);
+      });
+    homeAsked.set(machine, asked);
+  }
+  return asked;
 }
 
 /** What is known about a path: its kind, null for nothing there, undefined when not asked yet. */
-function remembered(path: string): PathKind | null | undefined {
-  const entry = known.get(path);
+function remembered(machine: string, path: string): PathKind | null | undefined {
+  const entry = known.get(keyOf(machine, path));
   if (!entry) return undefined;
   const age = Date.now() - entry.at;
   if (age > (entry.kind === null ? MISSING_FOR_MS : FOUND_FOR_MS)) {
-    known.delete(path);
+    known.delete(keyOf(machine, path));
     return undefined;
   }
   return entry.kind;
@@ -101,29 +110,30 @@ function kindOf(result: FsStatResult): PathKind | null {
   return null;
 }
 
-function check(path: string): Promise<PathKind | null> {
-  const running = asking.get(path);
+function check(machine: string, path: string): Promise<PathKind | null> {
+  const key = keyOf(machine, path);
+  const running = asking.get(key);
   if (running) return running;
   const done = relay
-    .request<FsStatResult>("fs.stat", { path })
+    .request<FsStatResult>("fs.stat", { path }, undefined, machine)
     .then(
       (result) => {
         const kind = kindOf(result);
-        known.set(path, { kind, at: Date.now() });
+        known.set(key, { kind, at: Date.now() });
         return kind;
       },
       (error) => {
         if (error instanceof RpcFailure) {
-          if (error.code === "not_supported") statSupported = false;
+          if (error.code === "not_supported") statUnsupported.add(machine);
           if (error.code === "not_found" || error.code === "not_a_directory") {
-            known.set(path, { kind: null, at: Date.now() });
+            known.set(key, { kind: null, at: Date.now() });
           }
         }
         return null;
       },
     )
-    .finally(() => asking.delete(path));
-  asking.set(path, done);
+    .finally(() => asking.delete(key));
+  asking.set(key, done);
   return done;
 }
 
@@ -138,8 +148,9 @@ export function targetsAt(
   cell: BufferCell,
   cwd: string | null,
   skipCursorLine: boolean,
+  machine: string = MAC,
 ): PathTarget[] {
-  if (!statSupported) return [];
+  if (statUnsupported.has(machine)) return [];
   const targets: PathTarget[] = [];
   const uri = surface.linkAt(cell);
   const linked = uri === null ? null : fileUrlPath(uri);
@@ -170,7 +181,7 @@ export function targetsAt(
     }
   }
   const at = lines.indexOf(tapped);
-  const home = homeDirectory();
+  const home = homeDirectory(machine);
   const rows = lines.map((line) => line.text);
   for (const found of wrappedPathsAt(rows, at, index)) {
     const path = resolvePath(found.path, cwd, home);
@@ -190,17 +201,22 @@ export function webLink(uri: string | null): string | null {
   return uri !== null && /^https?:\/\//i.test(uri) ? uri : null;
 }
 
-export function openPath(target: PathTarget, kind: PathKind): void {
-  navigate(kind === "dir" ? routes.dir(target.path) : routes.file(target.path, target.line));
+export function openPath(target: PathTarget, kind: PathKind, machine: string = MAC): void {
+  navigate(
+    kind === "dir"
+      ? routes.dir(target.path, machine)
+      : routes.file(target.path, target.line, machine),
+  );
 }
 
 /** The first target that is known to be there, or "unknown" while some are still to be asked. */
 export function knownTarget(
   targets: readonly PathTarget[],
+  machine: string = MAC,
 ): { target: PathTarget; kind: PathKind } | "unknown" | null {
   let unknown = false;
   for (const target of targets) {
-    const kind = remembered(target.path);
+    const kind = remembered(machine, target.path);
     if (kind === undefined) unknown = true;
     else if (kind !== null && !unknown) return { target, kind };
   }
@@ -210,10 +226,11 @@ export function knownTarget(
 /** Asks the Mac about all the targets at once and gives the first in order that is there. */
 export async function findTarget(
   targets: readonly PathTarget[],
+  machine: string = MAC,
 ): Promise<{ target: PathTarget; kind: PathKind } | null> {
   const kinds = targets.map((target) => {
-    const kind = remembered(target.path);
-    return kind === undefined ? check(target.path) : Promise.resolve(kind);
+    const kind = remembered(machine, target.path);
+    return kind === undefined ? check(machine, target.path) : Promise.resolve(kind);
   });
   for (const [order, target] of targets.entries()) {
     const kind = await kinds[order];

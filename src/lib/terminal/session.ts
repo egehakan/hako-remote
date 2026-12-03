@@ -5,6 +5,7 @@ import type { OutputFrame } from "@shared/frames";
 import type { TermSubscribeResult } from "@shared/protocol";
 import { capFit } from "./fit";
 import { RpcFailure, relay } from "../connection";
+import { isOnline, MAC, statusOf } from "../machines";
 import { SeqTracker } from "./seq";
 
 export type TerminalSink = {
@@ -52,13 +53,14 @@ function decodeBase64(text: string): Uint8Array {
   return bytes;
 }
 
-function isUp(): boolean {
-  const { link, agent } = relay.getSnapshot();
-  return link === "open" && agent?.online === true;
+function isUp(machine: string): boolean {
+  return isOnline(relay.getSnapshot(), machine);
 }
 
 export class TerminalSession {
   readonly sessionId: string;
+  /** The machine the terminal runs on. */
+  readonly machine: string;
   private readonly sink: TerminalSink;
   private state: SessionState = {
     phase: "waiting",
@@ -84,8 +86,9 @@ export class TerminalSession {
   /** The size the terminal has on the Mac by itself: the last one reported while none was asked for. */
   private macSize: Size | null = null;
 
-  constructor(sessionId: string, sink: TerminalSink) {
+  constructor(sessionId: string, sink: TerminalSink, machine: string = MAC) {
     this.sessionId = sessionId;
+    this.machine = machine;
     this.sink = sink;
   }
 
@@ -121,13 +124,17 @@ export class TerminalSession {
     if (left > 0) holders.set(this.sessionId, left);
     else holders.delete(this.sessionId);
 
-    if (this.fitSent && isUp()) {
-      void relay.request("term.release_size", { session_id: this.sessionId }).catch(() => {});
+    if (this.fitSent && isUp(this.machine)) {
+      void relay
+        .request("term.release_size", { session_id: this.sessionId }, undefined, this.machine)
+        .catch(() => {});
     }
     // A subscription the Mac has not confirmed yet cannot be cancelled, so wait for its answer.
     const leave = () => {
-      if (holders.has(this.sessionId) || !isUp()) return;
-      void relay.request("term.unsubscribe", { session_id: this.sessionId }).catch(() => {});
+      if (holders.has(this.sessionId) || !isUp(this.machine)) return;
+      void relay
+        .request("term.unsubscribe", { session_id: this.sessionId }, undefined, this.machine)
+        .catch(() => {});
     };
     if (this.inFlight) void this.inFlight.then(leave);
     else leave();
@@ -140,7 +147,7 @@ export class TerminalSession {
 
   send(data: string): void {
     if (data === "" || !this.live) return;
-    relay.notify("term.input", { session_id: this.sessionId, data });
+    relay.notify("term.input", { session_id: this.sessionId, data }, this.machine);
   }
 
   /** Asks the Mac to resize the terminal to this screen, or with null to take its own size back. */
@@ -152,7 +159,7 @@ export class TerminalSession {
 
   /** Throws away the screen and asks for a new snapshot. */
   refresh(): void {
-    if (this.stopped || !isUp()) return;
+    if (this.stopped || !isUp(this.machine)) return;
     window.clearTimeout(this.retryTimer);
     if (this.inFlight) return;
     this.inFlight = this.takeSnapshot().finally(() => {
@@ -166,12 +173,15 @@ export class TerminalSession {
       this.held = [];
       let result: TermSubscribeResult;
       try {
-        result = await relay.request<TermSubscribeResult>("term.subscribe", {
-          session_id: this.sessionId,
-        });
+        result = await relay.request<TermSubscribeResult>(
+          "term.subscribe",
+          { session_id: this.sessionId },
+          undefined,
+          this.machine,
+        );
       } catch (error) {
         this.held = [];
-        if (this.stopped || !isUp()) return;
+        if (this.stopped || !isUp(this.machine)) return;
         const code = error instanceof RpcFailure ? error.code : "failed";
         if (code === "not_found") this.set({ phase: "missing", reason: null });
         else if (code === "not_supported") this.set({ phase: "unsupported", reason: null });
@@ -214,7 +224,8 @@ export class TerminalSession {
     if (!this.apply(frame)) this.refresh();
   };
 
-  private readonly onSize = (data: unknown): void => {
+  private readonly onSize = (data: unknown, machine: string): void => {
+    if (machine !== this.machine) return;
     const size = data as { session_id?: string; cols?: number; rows?: number };
     if (size.session_id !== this.sessionId) return;
     if (typeof size.cols !== "number" || typeof size.rows !== "number") return;
@@ -228,7 +239,8 @@ export class TerminalSession {
     if (this.fitSent === null) this.macSize = { cols, rows };
   }
 
-  private readonly onClosed = (data: unknown): void => {
+  private readonly onClosed = (data: unknown, machine: string): void => {
+    if (machine !== this.machine) return;
     if ((data as { session_id?: string }).session_id !== this.sessionId) return;
     this.tracker.clear();
     this.fitSent = null;
@@ -237,7 +249,7 @@ export class TerminalSession {
   };
 
   private readonly onLink = (): void => {
-    if (isUp()) {
+    if (isUp(this.machine)) {
       if (this.wasUp) return;
       this.wasUp = true;
       // A session the Mac did not know may exist once a newer Hako connects; an ended one stays so.
@@ -250,8 +262,9 @@ export class TerminalSession {
     this.fitSent = null;
     window.clearTimeout(this.retryTimer);
     if (this.state.phase === "closed" || this.state.phase === "missing") return;
-    const { link, agent } = relay.getSnapshot();
-    const reason = link === "open" && agent !== null ? "mac" : "relay";
+    const snapshot = relay.getSnapshot();
+    const reason =
+      snapshot.link === "open" && statusOf(snapshot, this.machine) !== null ? "mac" : "relay";
     const hadScreen = this.state.phase === "live" || this.state.phase === "frozen";
     this.set({ phase: hadScreen ? "frozen" : "waiting", reason });
   };
@@ -267,13 +280,20 @@ export class TerminalSession {
     if (wanted === null) {
       if (this.fitSent === null) return;
       this.fitSent = null;
-      void relay.request("term.release_size", { session_id: this.sessionId }).catch(() => {});
+      void relay
+        .request("term.release_size", { session_id: this.sessionId }, undefined, this.machine)
+        .catch(() => {});
       return;
     }
     if (this.fitSent?.cols === wanted.cols && this.fitSent.rows === wanted.rows) return;
     this.fitSent = wanted;
     relay
-      .request<Size>("term.resize", { session_id: this.sessionId, ...wanted })
+      .request<Size>(
+        "term.resize",
+        { session_id: this.sessionId, ...wanted },
+        undefined,
+        this.machine,
+      )
       .then((actual) => {
         if (this.stopped || this.fitSent !== wanted) return;
         if (typeof actual?.cols === "number" && typeof actual.rows === "number") {
@@ -284,7 +304,7 @@ export class TerminalSession {
       .catch((error: unknown) => {
         if (this.stopped || this.fitSent !== wanted) return;
         this.fitSent = null;
-        if (!isUp()) return;
+        if (!isUp(this.machine)) return;
         const unsupported = error instanceof RpcFailure && error.code === "not_supported";
         this.set({
           fitError: unsupported

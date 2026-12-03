@@ -9,6 +9,8 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { MAC, MachineScope } from "@/lib/machines";
+import { machineOfPreview, usePreviews } from "@/lib/previews/store";
 import type { Route } from "@/lib/route";
 import { cn } from "@/lib/utils";
 
@@ -20,6 +22,9 @@ type PreviewsRoute = Extract<Route, { name: "previews" | "preview" | "browse" }>
  */
 export default function PreviewsArea({ route }: { route: PreviewsRoute }) {
   const id = route.name === "preview" ? route.id : null;
+  // Read again whenever the list changes, so a preview found later lands on its machine.
+  usePreviews();
+  const previewMachine = id === null ? MAC : machineOfPreview(id);
   const open = route.name !== "previews";
   return (
     <>
@@ -41,7 +46,9 @@ export default function PreviewsArea({ route }: { route: PreviewsRoute }) {
             choiceKey="@browser"
           />
         ) : id !== null ? (
-          <PreviewViewer key={id} id={id} />
+          <MachineScope machine={previewMachine}>
+            <PreviewViewer key={id} id={id} />
+          </MachineScope>
         ) : (
           <Empty className="h-full">
             <EmptyHeader>

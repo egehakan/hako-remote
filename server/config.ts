@@ -1,9 +1,17 @@
 import path from "node:path";
+import { DEFAULT_MACHINE, isMachineId } from "../shared/protocol.ts";
+import { defaultLabel, type MachineConfig } from "./relay.ts";
+
+/** A key an agent may connect with, and the machine it makes that agent. */
+export type AgentKey = { machine: string; key: string };
 
 export type Config = {
   ownerEmail: string;
   initialPassword: string | null;
-  agentKey: string;
+  /** Every agent key; a key appears once. */
+  agentKeys: AgentKey[];
+  /** The machines the keys name, the Mac first, with their labels. */
+  machines: MachineConfig[];
   sessionSecret: string;
   origins: string[];
   secureCookies: boolean;
@@ -38,6 +46,58 @@ function required(env: NodeJS.ProcessEnv, name: string, minLength = 1): string {
     );
   }
   return value;
+}
+
+const AGENT_KEY_MIN = 24;
+
+/** `id=value` pairs separated by commas, such as `mac=Mac,aws=AWS`. */
+function parsePairs(value: string, name: string): [string, string][] {
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+    .map((item) => {
+      const equals = item.indexOf("=");
+      const id = item.slice(0, equals).trim();
+      const rest = item.slice(equals + 1).trim();
+      if (equals <= 0 || !isMachineId(id) || rest === "") {
+        throw new Error(`${name} must be a list of <machine>=<value>, machine ids being [a-z0-9-]`);
+      }
+      return [id, rest];
+    });
+}
+
+/**
+ * The agent keys from `HAKO_AGENT_KEYS` (`mac=<key>,aws=<key>`) and the legacy `HAKO_AGENT_KEY`,
+ * which is the Mac's. Both may be set; at least one key is needed, and no key may appear twice.
+ */
+export function agentKeysFrom(env: NodeJS.ProcessEnv): AgentKey[] {
+  const keys: AgentKey[] = [];
+  const legacy = env.HAKO_AGENT_KEY?.trim() ?? "";
+  if (legacy !== "") keys.push({ machine: DEFAULT_MACHINE, key: legacy });
+  for (const [machine, key] of parsePairs(env.HAKO_AGENT_KEYS ?? "", "HAKO_AGENT_KEYS")) {
+    keys.push({ machine, key });
+  }
+  if (keys.length === 0) throw new Error("HAKO_AGENT_KEY or HAKO_AGENT_KEYS must be set");
+  const seen = new Set<string>();
+  for (const { machine, key } of keys) {
+    if (key.length < AGENT_KEY_MIN) {
+      throw new Error(`The agent key of ${machine} must be at least ${AGENT_KEY_MIN} characters`);
+    }
+    if (seen.has(key)) throw new Error("An agent key may be given to one machine only, once");
+    seen.add(key);
+  }
+  return keys;
+}
+
+/** The machines the keys name, the Mac first, labelled by `HAKO_MACHINE_LABELS` or their id. */
+export function machinesFrom(env: NodeJS.ProcessEnv, keys: AgentKey[]): MachineConfig[] {
+  const labels = new Map(parsePairs(env.HAKO_MACHINE_LABELS ?? "", "HAKO_MACHINE_LABELS"));
+  const ids = [DEFAULT_MACHINE, ...keys.map((key) => key.machine)];
+  return [...new Set(ids)].map((id) => ({
+    id,
+    label: (labels.get(id) ?? defaultLabel(id)).slice(0, 40),
+  }));
 }
 
 export function parseOrigins(value: string): string[] {
@@ -99,10 +159,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const origins = parseOrigins(env.PUBLIC_ORIGIN ?? `http://localhost:${port}`);
   if (origins.length === 0) throw new Error("PUBLIC_ORIGIN must list at least one origin");
   const ownerEmail = required(env, "HAKO_OWNER_EMAIL").toLowerCase();
+  const agentKeys = agentKeysFrom(env);
   return {
     ownerEmail,
     initialPassword: env.HAKO_INITIAL_PASSWORD?.length ? env.HAKO_INITIAL_PASSWORD : null,
-    agentKey: required(env, "HAKO_AGENT_KEY", 24),
+    agentKeys,
+    machines: machinesFrom(env, agentKeys),
     sessionSecret: required(env, "HAKO_SESSION_SECRET", 24),
     origins,
     secureCookies: origins.every((origin) => origin.startsWith("https://")),

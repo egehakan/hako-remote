@@ -1,3 +1,4 @@
+import { DEFAULT_MACHINE } from "../shared/protocol.ts";
 import {
   NOTIFY_COLLAPSE_MS,
   NOTIFY_MAX_PER_MINUTE,
@@ -51,9 +52,9 @@ export class NotifyGate {
     this.log = options.log ?? (() => {});
   }
 
-  /** Takes the data of a `notify` event as the agent sent it. */
-  accept(data: unknown): void {
-    const notification = readNotify(data);
+  /** Takes the data of a `notify` event as the agent of `machine` sent it. */
+  accept(data: unknown, machine: string = DEFAULT_MACHINE): void {
+    const notification = readNotify(data, machine);
     if (notification === null) {
       this.log("dropped a notify event that is not one: unknown kind, no session or no title");
       return;

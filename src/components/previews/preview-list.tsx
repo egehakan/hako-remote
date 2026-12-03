@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, useId, useRef, useState } from "react";
 import { MacOffline } from "@/components/mac-offline";
+import { MachineOfflineLines, MachineTag } from "@/components/machine-tag";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -46,12 +47,14 @@ import { Spinner } from "@/components/ui/spinner";
 import { useMacBrowserSupport } from "@/lib/browser/support";
 import { RpcFailure } from "@/lib/connection";
 import { describeFailure, NEEDS_NEWER_HAKO } from "@/lib/errors";
-import { useConnection } from "@/lib/hooks";
+import { useConnection, useRelaySnapshot } from "@/lib/hooks";
+import { onlineMachines } from "@/lib/machines";
 import {
   loadPreviews,
   removePreview,
   restartPreview,
   stopPreview,
+  type MachinePreview,
   usePreviews,
 } from "@/lib/previews/store";
 import { navigate, routes } from "@/lib/route";
@@ -104,7 +107,11 @@ export function portsLabel(preview: Preview): string {
 /** The previews the Mac runs, newest first, each with what can be done to it. */
 export function PreviewList({ selected }: { selected: string | null }) {
   const { link, agent } = useConnection();
-  const offline = link === "open" && agent?.online === false;
+  const snapshot = useRelaySnapshot();
+  // A merged list is offline only when every machine is.
+  const offline =
+    link === "open" &&
+    (snapshot.machines !== null ? onlineMachines(snapshot).length === 0 : agent?.online === false);
   const { previews, support, error, loading } = usePreviews();
   const [notice, setNotice] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Preview | null>(null);
@@ -163,6 +170,7 @@ export function PreviewList({ selected }: { selected: string | null }) {
       </header>
 
       <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <MachineOfflineLines className="mx-4 mt-3" />
         {notice || (error && previews) ? (
           <Alert variant="destructive" className="mx-auto mt-3 w-[calc(100%-2rem)]">
             <CircleAlertIcon />
@@ -346,7 +354,7 @@ function OpenAddressDialog({
 }
 
 type RowProps = {
-  preview: Preview;
+  preview: MachinePreview;
   now: number;
   selected: boolean;
   busy: boolean;
@@ -372,6 +380,7 @@ function PreviewRow({ preview, now, selected, busy, onStop, onRestart, onRemove 
           <span className="min-w-0 flex-1 truncate text-[0.9375rem] leading-5 font-medium">
             {preview.name}
           </span>
+          <MachineTag machine={preview.machine} />
           <span className="shrink-0 text-[0.75rem] leading-5 text-muted-foreground">
             {STATUS_LABELS[preview.status]}
           </span>
@@ -422,7 +431,7 @@ function PreviewRow({ preview, now, selected, busy, onStop, onRestart, onRemove 
             variant="ghost"
             size="sm"
             nativeButton={false}
-            render={<a href={routes.terminal(preview.session_id)} />}
+            render={<a href={routes.terminal(preview.session_id, preview.machine)} />}
           >
             <ScrollTextIcon data-icon="inline-start" />
             Show logs

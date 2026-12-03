@@ -17,7 +17,8 @@ import {
   type SwitchTarget,
 } from "@/lib/git/store";
 import { mergeSupport } from "@/lib/probe";
-import { useConnection } from "@/lib/hooks";
+import { useRelaySnapshot } from "@/lib/hooks";
+import { isOnline, MAC, MachineScope, useMachine } from "@/lib/machines";
 import { navigate, routes } from "@/lib/route";
 
 export type GitUi = {
@@ -36,56 +37,84 @@ export type GitUi = {
   askAbortMerge: (repo: GitRepo, branch: string | null) => void;
 };
 
-const GitUiContext = createContext<GitUi | null>(null);
+/** The provider's own: every action takes the machine of the repository first. */
+type MachineGitUi = {
+  [K in Exclude<keyof GitUi, "canAct">]: GitUi[K] extends (...args: infer A) => infer R
+    ? (machine: string, ...args: A) => R
+    : never;
+};
 
+const GitUiContext = createContext<MachineGitUi | null>(null);
+
+/** Source control's sheets and commands, for the repositories of the screen's machine. */
 export function useGitUi(): GitUi {
   const ui = use(GitUiContext);
   if (ui === null) throw new Error("useGitUi needs a GitUiProvider above it");
-  return ui;
+  const machine = useMachine();
+  const canAct = isOnline(useRelaySnapshot(), machine);
+  return useMemo<GitUi>(
+    () => ({
+      canAct,
+      askCommit: (repo) => ui.askCommit(machine, repo),
+      askDiscard: (repo, file) => ui.askDiscard(machine, repo, file),
+      showMore: (repo) => ui.showMore(machine, repo),
+      showOutput: (repo) => ui.showOutput(machine, repo),
+      pickBranch: (repo) => ui.pickBranch(machine, repo),
+      push: (repo) => ui.push(machine, repo),
+      pull: (repo) => ui.pull(machine, repo),
+      askAbortMerge: (repo, branch) => ui.askAbortMerge(machine, repo, branch),
+    }),
+    [ui, machine, canAct],
+  );
 }
 
-type Discarding = { repo: GitRepo; file: GitFile | null };
+/** A repository a sheet is open for, and its machine. */
+type Target = { path: string; machine: string };
+
+type Discarding = { repo: GitRepo; file: GitFile | null; machine: string };
 
 /**
  * Owns the sheets and the dialog of source control, so that every row and every screen opens the
  * same ones. Each keeps what it was opened for while it slides away.
  */
 export function GitUiProvider({ children }: { children: ReactNode }) {
-  const { link, agent } = useConnection();
-  const canAct = link === "open" && agent?.online === true;
-  const [committing, setCommitting] = useState<string | null>(null);
+  const [committing, setCommitting] = useState<Target | null>(null);
   const [commitOpen, setCommitOpen] = useState(false);
-  const [more, setMore] = useState<string | null>(null);
+  const [more, setMore] = useState<Target | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [output, setOutput] = useState<string | null>(null);
+  const [output, setOutput] = useState<Target | null>(null);
   const [outputOpen, setOutputOpen] = useState(false);
   const [discarding, setDiscarding] = useState<Discarding | null>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
-  const [branching, setBranching] = useState<string | null>(null);
+  const [branching, setBranching] = useState<Target | null>(null);
   const [branchOpen, setBranchOpen] = useState(false);
-  const [merging, setMerging] = useState<Merging | null>(null);
+  const [merging, setMerging] = useState<(Merging & { machine: string }) | null>(null);
   const [mergeOpen, setMergeOpen] = useState(false);
-  const [aborting, setAborting] = useState<{ repo: GitRepo; branch: string | null } | null>(null);
+  const [aborting, setAborting] = useState<{
+    repo: GitRepo;
+    branch: string | null;
+    machine: string;
+  } | null>(null);
   const [abortOpen, setAbortOpen] = useState(false);
 
-  const showOutput = useCallback((repo: GitRepo) => {
-    setOutput(repo.path);
+  const showOutput = useCallback((machine: string, repo: GitRepo) => {
+    setOutput({ path: repo.path, machine });
     setOutputOpen(true);
   }, []);
 
   // A command that failed says why at once; nothing is tried a second time by itself.
   const runPush = useCallback(
-    (repo: GitRepo) => {
-      void push(repo).then((outcome) => {
-        if (!outcome.ok) showOutput(repo);
+    (machine: string, repo: GitRepo) => {
+      void push(repo, machine).then((outcome) => {
+        if (!outcome.ok) showOutput(machine, repo);
       });
     },
     [showOutput],
   );
   const runPull = useCallback(
-    (repo: GitRepo) => {
-      void pull(repo).then((outcome) => {
-        if (!outcome.ok) showOutput(repo);
+    (machine: string, repo: GitRepo) => {
+      void pull(repo, machine).then((outcome) => {
+        if (!outcome.ok) showOutput(machine, repo);
       });
     },
     [showOutput],
@@ -93,130 +122,152 @@ export function GitUiProvider({ children }: { children: ReactNode }) {
 
   // Git refuses a switch that would lose something, and what it said is shown at once.
   const runSwitch = useCallback(
-    (repo: GitRepo, target: SwitchTarget) => {
-      void switchBranch(repo, target).then((outcome) => {
-        if (!outcome.ok && !outcome.pending) showOutput(repo);
+    (machine: string, repo: GitRepo, target: SwitchTarget) => {
+      void switchBranch(repo, target, machine).then((outcome) => {
+        if (!outcome.ok && !outcome.pending) showOutput(machine, repo);
       });
     },
     [showOutput],
   );
 
-  const askMerge = useCallback((repo: GitRepo, target: MergeTarget) => {
-    setMerging({ repo, target });
+  const askMerge = useCallback((machine: string, repo: GitRepo, target: MergeTarget) => {
+    setMerging({ repo, target, machine });
     setMergeOpen(true);
   }, []);
 
   // A merge that stops at conflicts is not a failure: the repository's banner takes it from there.
   const confirmMerge = useCallback(
-    ({ repo, target }: Merging) => {
+    ({ repo, target, machine }: Merging & { machine: string }) => {
       setMergeOpen(false);
-      void mergeBranch(repo, target).then((outcome) => {
+      void mergeBranch(repo, target, machine).then((outcome) => {
         if (outcome.ok) return;
-        if (outcome.error.code === "not_supported") mergeSupport.unsupported();
-        showOutput(repo);
+        if (outcome.error.code === "not_supported") mergeSupport.unsupported(machine);
+        showOutput(machine, repo);
       });
     },
     [showOutput],
   );
 
   const confirmAbort = useCallback(
-    (repo: GitRepo) => {
+    (machine: string, repo: GitRepo) => {
       setAbortOpen(false);
-      void abortMerge(repo).then((outcome) => {
-        if (!outcome.ok) showOutput(repo);
+      void abortMerge(repo, machine).then((outcome) => {
+        if (!outcome.ok) showOutput(machine, repo);
       });
     },
     [showOutput],
   );
 
   const confirmDiscard = useCallback(
-    ({ repo, file }: Discarding) => {
+    ({ repo, file, machine }: Discarding) => {
       setDiscardOpen(false);
-      void discard(repo.path, file).then((outcome) => {
+      void discard(repo.path, file, machine).then((outcome) => {
         if (!outcome.ok) {
-          showOutput(repo);
+          showOutput(machine, repo);
           return;
         }
         // The diff that was open is of a file that has nothing left to show.
-        const open = file === null ? null : routes.diff(repo.path, file.path);
+        const open = file === null ? null : routes.diff(repo.path, file.path, machine);
         if (open !== null && window.location.hash === open) {
-          navigate(routes.repo(repo.path), { replace: true });
+          navigate(routes.repo(repo.path, machine), { replace: true });
         }
       });
     },
     [showOutput],
   );
 
-  const ui = useMemo<GitUi>(
+  const ui = useMemo<MachineGitUi>(
     () => ({
-      canAct,
-      askCommit: (repo) => {
-        setCommitting(repo.path);
+      askCommit: (machine, repo) => {
+        setCommitting({ path: repo.path, machine });
         setCommitOpen(true);
       },
-      askDiscard: (repo, file) => {
-        setDiscarding({ repo, file });
+      askDiscard: (machine, repo, file) => {
+        setDiscarding({ repo, file, machine });
         setDiscardOpen(true);
       },
-      showMore: (repo) => {
-        setMore(repo.path);
+      showMore: (machine, repo) => {
+        setMore({ path: repo.path, machine });
         setMoreOpen(true);
       },
       showOutput,
-      pickBranch: (repo) => {
-        setBranching(repo.path);
+      pickBranch: (machine, repo) => {
+        setBranching({ path: repo.path, machine });
         setBranchOpen(true);
       },
       push: runPush,
       pull: runPull,
-      askAbortMerge: (repo, branch) => {
-        setAborting({ repo, branch });
+      askAbortMerge: (machine, repo, branch) => {
+        setAborting({ repo, branch, machine });
         setAbortOpen(true);
       },
     }),
-    [canAct, showOutput, runPush, runPull],
+    [showOutput, runPush, runPull],
   );
 
+  // Each sheet belongs to the machine of the repository it was opened for.
+  const commitMachine = committing?.machine;
+  const branchMachine = branching?.machine;
   return (
     <GitUiContext value={ui}>
       {children}
-      <CommitSheet
-        repoPath={committing}
-        open={commitOpen}
-        onOpenChange={setCommitOpen}
-        onCommitted={(repo, thenPush) => {
-          setCommitOpen(false);
-          if (thenPush) runPush(repo);
-        }}
-      />
-      <MoreSheet repoPath={more} open={moreOpen} onOpenChange={setMoreOpen} />
-      <OutputSheet repoPath={output} open={outputOpen} onOpenChange={setOutputOpen} />
-      <BranchPicker
-        repoPath={branching}
-        open={branchOpen}
-        onOpenChange={setBranchOpen}
-        onPick={runSwitch}
-        onMerge={askMerge}
-      />
-      <ConfirmMergeDialog
-        merging={merging}
-        open={mergeOpen}
-        onCancel={() => setMergeOpen(false)}
-        onConfirm={confirmMerge}
-      />
-      <AbortMergeDialog
-        repo={aborting?.repo ?? null}
-        branch={aborting?.branch ?? null}
-        open={abortOpen}
-        onCancel={() => setAbortOpen(false)}
-        onConfirm={confirmAbort}
-      />
-      <DiscardDialog
-        target={discarding}
-        open={discardOpen}
-        onCancel={() => setDiscardOpen(false)}
-        onConfirm={confirmDiscard}
-      />
+      <MachineScope machine={commitMachine ?? MAC}>
+        <CommitSheet
+          repoPath={committing?.path ?? null}
+          open={commitOpen}
+          onOpenChange={setCommitOpen}
+          onCommitted={(repo, thenPush) => {
+            setCommitOpen(false);
+            if (thenPush) runPush(commitMachine ?? MAC, repo);
+          }}
+        />
+      </MachineScope>
+      <MachineScope machine={more?.machine ?? MAC}>
+        <MoreSheet repoPath={more?.path ?? null} open={moreOpen} onOpenChange={setMoreOpen} />
+      </MachineScope>
+      <MachineScope machine={output?.machine ?? MAC}>
+        <OutputSheet
+          repoPath={output?.path ?? null}
+          open={outputOpen}
+          onOpenChange={setOutputOpen}
+        />
+      </MachineScope>
+      <MachineScope machine={branchMachine ?? MAC}>
+        <BranchPicker
+          repoPath={branching?.path ?? null}
+          open={branchOpen}
+          onOpenChange={setBranchOpen}
+          onPick={(repo, target) => runSwitch(branchMachine ?? MAC, repo, target)}
+          onMerge={(repo, target) => askMerge(branchMachine ?? MAC, repo, target)}
+        />
+      </MachineScope>
+      <MachineScope machine={merging?.machine ?? MAC}>
+        <ConfirmMergeDialog
+          merging={merging}
+          open={mergeOpen}
+          onCancel={() => setMergeOpen(false)}
+          onConfirm={(confirmed) =>
+            confirmMerge({ ...confirmed, machine: merging?.machine ?? MAC })
+          }
+        />
+      </MachineScope>
+      <MachineScope machine={aborting?.machine ?? MAC}>
+        <AbortMergeDialog
+          repo={aborting?.repo ?? null}
+          branch={aborting?.branch ?? null}
+          open={abortOpen}
+          onCancel={() => setAbortOpen(false)}
+          onConfirm={(repo) => confirmAbort(aborting?.machine ?? MAC, repo)}
+        />
+      </MachineScope>
+      <MachineScope machine={discarding?.machine ?? MAC}>
+        <DiscardDialog
+          target={discarding}
+          open={discardOpen}
+          onCancel={() => setDiscardOpen(false)}
+          onConfirm={(target) => confirmDiscard({ ...target, machine: discarding?.machine ?? MAC })}
+        />
+      </MachineScope>
     </GitUiContext>
   );
 }

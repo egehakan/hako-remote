@@ -52,7 +52,8 @@ import {
 import { useConnection, useWide } from "@/lib/hooks";
 import { tildify } from "@/lib/paths";
 import { IOS } from "@/lib/platform";
-import { navigate, type Route, routes, setNavigationBlocker } from "@/lib/route";
+import { useMachine } from "@/lib/machines";
+import { machineOf, navigate, type Route, routes, setNavigationBlocker } from "@/lib/route";
 import { isTouchDevice } from "@/lib/terminal/prefs";
 import { saveToDevice } from "@/lib/transfers/actions";
 import { useVisibleViewport } from "@/lib/terminal/viewport";
@@ -69,6 +70,7 @@ type Loaded =
 
 /** One file on the Mac: read, shown as what it is, and for text, edited and saved. */
 export default function FileView({ path, line }: { path: string; line: number | null }) {
+  const machine = useMachine();
   const { link, agent } = useConnection();
   const online = link === "open" && agent?.online === true;
   const keyboardOpen = useVisibleViewport();
@@ -79,21 +81,21 @@ export default function FileView({ path, line }: { path: string; line: number | 
   const read = useCallback(async () => {
     setReloading(true);
     try {
-      const result = await relay.request<FsReadResult>("fs.read", { path });
+      const result = await relay.request<FsReadResult>("fs.read", { path }, undefined, machine);
       // Read again, so the folder's size and time for this file may be out of date too.
-      if (shownOnce.current) refreshListing(parentOf(path) ?? "/");
+      if (shownOnce.current) refreshListing(parentOf(path) ?? "/", machine);
       shownOnce.current = true;
       setLoaded({ state: "ready", result, readAt: Date.now() });
     } catch (failure) {
       const error = toFsError(failure);
       // A link may have guessed wrong about what is at the end of a path.
-      if (error.code === "is_a_directory") navigate(routes.dir(path), { replace: true });
+      if (error.code === "is_a_directory") navigate(routes.dir(path, machine), { replace: true });
       // A file already on screen is worth more than the news that it could not be read again.
       else setLoaded((before) => (before.state === "ready" ? before : { state: "error", error }));
     } finally {
       setReloading(false);
     }
-  }, [path]);
+  }, [path, machine]);
 
   const pending = loaded.state !== "ready";
   useEffect(() => {
@@ -217,6 +219,7 @@ function SaveButton({
   size,
   onUnavailable,
 }: SaveProps & { onUnavailable: (reason: string) => void }) {
+  const machine = useMachine();
   const saving = useSaving(size);
   return (
     <Button
@@ -227,7 +230,7 @@ function SaveButton({
       aria-disabled={!saving.possible}
       title={saving.reason ?? SAVE_LABEL}
       onClick={() => {
-        if (saving.possible) saveToDevice(path, name, size);
+        if (saving.possible) saveToDevice(path, name, size, machine);
         else if (saving.reason) onUnavailable(saving.reason);
       }}
     >
@@ -238,6 +241,7 @@ function SaveButton({
 
 /** The same, spelt out, for a file that cannot be shown: fetching it is all there is to do. */
 function SaveOffer({ path, name, size }: SaveProps) {
+  const machine = useMachine();
   const saving = useSaving(size);
   return (
     <>
@@ -245,7 +249,7 @@ function SaveOffer({ path, name, size }: SaveProps) {
         variant="secondary"
         size="touch"
         disabled={!saving.possible}
-        onClick={() => saveToDevice(path, name, size)}
+        onClick={() => saveToDevice(path, name, size, machine)}
       >
         <DownloadIcon data-icon="inline-start" />
         {SAVE_LABEL}
@@ -275,6 +279,7 @@ type FileHeaderProps = {
 };
 
 function FileHeader({ name, directory, status, children }: FileHeaderProps) {
+  const machine = useMachine();
   return (
     <header className="flex shrink-0 items-center gap-0.5 border-b pt-safe pr-[max(0.375rem,env(safe-area-inset-right))] pl-[max(0.125rem,env(safe-area-inset-left))] wide:pl-4">
       <Button
@@ -283,7 +288,7 @@ function FileHeader({ name, directory, status, children }: FileHeaderProps) {
         className="size-11 wide:hidden"
         aria-label="Back to the folder"
         nativeButton={false}
-        render={<a href={routes.dir(directory)} />}
+        render={<a href={routes.dir(directory, machine)} />}
       >
         <ChevronLeftIcon />
       </Button>
@@ -392,7 +397,9 @@ function saveFailure(outcome: Extract<SaveOutcome, { kind: "failed" }>): string 
   }
 }
 
-const writeFile = (params: FsWriteParams) => relay.request<FsWriteResult>("fs.write", params);
+/** Writes a file of one machine. */
+const writeFileOn = (machine: string) => (params: FsWriteParams) =>
+  relay.request<FsWriteResult>("fs.write", params, undefined, machine);
 
 type TextFileProps = {
   path: string;
@@ -433,7 +440,8 @@ function TextFile({
 
   const host = useRef<HTMLDivElement>(null);
   const [editor, setEditor] = useState<CodeEditor | null>(null);
-  const [guard] = useState(() => new SaveGuard(path, mtime, writeFile));
+  const machine = useMachine();
+  const [guard] = useState(() => new SaveGuard(path, mtime, writeFileOn(machine)));
   const [lineEnding] = useState(() => detectLineEnding(content));
   const [editing, setEditing] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -460,7 +468,7 @@ function TextFile({
         case "saved":
           editor.markSaved(doc);
           setBytes(outcome.size);
-          refreshListing(directory);
+          refreshListing(directory, machine);
           setConflict(false);
           setSavedOnce(true);
           break;
@@ -474,7 +482,7 @@ function TextFile({
           break;
       }
     },
-    [editor, guard, lineEnding, directory],
+    [editor, guard, lineEnding, directory, machine],
   );
   const saveRef = useRef(save);
   saveRef.current = save;
@@ -512,8 +520,9 @@ function TextFile({
     if (!dirty) return;
     setNavigationBlocker({
       blocks: (next: Route) => {
-        if (next.name === "file") return next.path !== path;
-        // Beside the list, browsing folders leaves the file where it is.
+        if (next.name === "file") return next.path !== path || machineOf(next) !== machine;
+        // Beside the list, browsing folders of the same machine leaves the file where it is.
+        if (next.name === "dir" && machineOf(next) !== machine) return true;
         return !(wideRef.current && (next.name === "dir" || next.name === "files"));
       },
       onBlocked: (hash) => setLeaving({ to: hash }),
@@ -524,7 +533,7 @@ function TextFile({
       setNavigationBlocker(null);
       window.removeEventListener("beforeunload", warn);
     };
-  }, [dirty, path]);
+  }, [dirty, path, machine]);
 
   // An iPhone zooms the page when a field with small text takes focus, and stays zoomed. While
   // editing it may not; pinching still zooms there, which is why this is kept to iOS.
