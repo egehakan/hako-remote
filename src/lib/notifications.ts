@@ -459,7 +459,8 @@ function openFromNotification(target: {
   machine?: unknown;
 }): void {
   if (isPreviewId(target.preview_id)) {
-    banners.dismissSubject(`preview:${target.preview_id}`);
+    const machine = isMachineId(target.machine) ? target.machine : MAC;
+    banners.dismissSubject(notifySubject({ preview_id: target.preview_id, machine }));
     navigate(routes.preview(target.preview_id));
     return;
   }
