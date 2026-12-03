@@ -245,7 +245,11 @@ test("a snapshot puts history in the scrollback and leaves the screen blank for 
   assert.equal(snapshot, "one\r\n\x1b[31mtwo\x1b[0m\r\n\r\n\r\n\r\n\x1b[H\x1b[2J");
   assert.equal(
     commandLine("/h/it's", "pnpm dev", { PORT: "5173", A: "a b" }),
-    "cd '/h/it'\\''s' && (export PORT='5173' A='a b'; pnpm dev)",
+    "cd '/h/it'\\''s' && ( export PORT='5173' A='a b'; pnpm dev )",
+  );
+  assert.equal(
+    commandLine("/h", "(set -o pipefail; pnpm dev 2>&1 | tee log)", {}),
+    "cd '/h' && ( (set -o pipefail; pnpm dev 2>&1 | tee log) )",
   );
 });
 
