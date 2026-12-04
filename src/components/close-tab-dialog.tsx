@@ -1,5 +1,6 @@
 import type { Tab } from "@shared/protocol";
 import { useRef } from "react";
+import { MAC, machineLabel, machineOfId } from "@/lib/machines";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,7 +28,12 @@ function consequence(tab: Tab): string {
   return "Its terminal ends, along with anything running in it.";
 }
 
-/** Asks before closing a tab on the Mac. Cancel holds the focus, so Return and Space keep the tab. */
+function where(tab: Tab): string {
+  const machine = machineOfId(tab.id);
+  return machine === MAC ? "on your Mac" : `on ${machineLabel(machine)}`;
+}
+
+/** Asks before closing a tab on its machine. Cancel holds the focus, so Return and Space keep the tab. */
 export function CloseTabDialog({ tab, open, onCancel, onConfirm }: CloseTabDialogProps) {
   const cancelRef = useRef<HTMLButtonElement>(null);
 
@@ -40,7 +46,7 @@ export function CloseTabDialog({ tab, open, onCancel, onConfirm }: CloseTabDialo
     >
       <AlertDialogContent initialFocus={cancelRef}>
         <AlertDialogHeader>
-          <AlertDialogTitle>Close “{tab?.title}” on your Mac?</AlertDialogTitle>
+          <AlertDialogTitle>Close “{tab?.title}” {tab ? where(tab) : "on your Mac"}?</AlertDialogTitle>
           <AlertDialogDescription>{tab ? consequence(tab) : null}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
