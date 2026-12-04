@@ -61,7 +61,9 @@ of the Hako on your Mac. `#/t/<session id>` is its address, so a link can open o
 - **Keys.** A bar above the keyboard has Esc, Tab, Shift+Tab, a sticky Ctrl (tap it for the next
   key, hold it to lock), Ctrl+C, the arrows (which repeat while held), Enter, Paste, and a key that
   hides the keyboard. "More" holds Alt, Ctrl+D, Ctrl+L, Ctrl+R, Ctrl+Z, Home, End, Page up, Page
-  down, Delete and the symbols that take three taps on a phone keyboard.
+  down, Delete, the Mac's line edits (word left and right, delete a word, line start and end,
+  delete to the line start, labelled ⌥← ⌥→ ⌥⌫ ⌘← ⌘→ ⌘⌫) and the symbols that take three taps on a
+  phone keyboard.
 - **Message box.** One tap switches between typing straight into the terminal, with autocorrect
   off, and a message box with autocorrect and dictation on. "Send" writes the message and presses
   Enter; "Insert" writes it without. This is the comfortable way to write a prompt for Claude Code.
@@ -98,9 +100,12 @@ of the Hako on your Mac. `#/t/<session id>` is its address, so a link can open o
   under a banner and comes back by itself.
 
 With a hardware keyboard and a mouse (a desktop browser, an iPad) the terminal takes keys,
-selection, copy and paste directly, and the key bar is still there. On a Mac keyboard Option types
-the characters of your layout, as in any Mac app; for Alt as a terminal modifier use Esc as a
-prefix, or the sticky Alt under "more".
+selection, copy and paste directly, and the key bar is still there. On a Mac keyboard (and an
+iPad's) the line edits work as in Terminal.app, in a shell and in Claude Code alike: Option+Left and
+Option+Right move by word, Option+Backspace and Option+Delete delete a word, Command+Left and
+Command+Right go to the line's start and end, Command+Backspace deletes to the start and
+Command+Delete to the end. Option with a letter types the characters of your layout, as in any Mac
+app; for Alt as a terminal modifier use Esc as a prefix, or the sticky Alt under "more".
 
 ## Files
 

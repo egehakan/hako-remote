@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  EDIT_BYTES,
   encodeKey,
   encodeKeyEvent,
   encodePaste,
   encodeText,
   encodeWheel,
   type KeyEventLike,
+  macEditAction,
   NO_MODIFIERS,
 } from "../src/lib/terminal/keys.ts";
 
@@ -140,4 +142,44 @@ test("a hardware keyboard: a sticky modifier from the key bar joins a named key"
     "\x1b[1;5C",
   );
   assert.equal(encodeKeyEvent(event("Backspace"), { ctrl: false, alt: true }, NORMAL), "\x1b\x7f");
+});
+
+function macKey(key: string, held: Partial<KeyEventLike> = {}): string | null {
+  const action = macEditAction({
+    key,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    metaKey: false,
+    ...held,
+  });
+  return action === null ? null : EDIT_BYTES[action];
+}
+
+test("Option and Command edit the line as a Mac's text fields do", () => {
+  assert.equal(macKey("Backspace", { metaKey: true }), "\x15");
+  assert.equal(macKey("Backspace", { altKey: true }), "\x1b\x7f");
+  assert.equal(macKey("ArrowLeft", { altKey: true }), "\x1bb");
+  assert.equal(macKey("ArrowRight", { altKey: true }), "\x1bf");
+  assert.equal(macKey("ArrowLeft", { metaKey: true }), "\x01");
+  assert.equal(macKey("ArrowRight", { metaKey: true }), "\x05");
+  assert.equal(macKey("Delete", { altKey: true }), "\x1bd");
+  assert.equal(macKey("Delete", { metaKey: true }), "\x0b");
+});
+
+test("everything else is left to the browser and the terminal's own keys", () => {
+  // Shortcuts: copy, paste, find, select all, reload.
+  for (const key of ["c", "v", "f", "a", "r"]) assert.equal(macKey(key, { metaKey: true }), null);
+  // Option with a letter types a character such as ∫ or ƒ.
+  assert.equal(macKey("b", { altKey: true }), null);
+  assert.equal(macKey("∫", { altKey: true }), null);
+  // Plain keys, the vertical arrows, and other modifiers held as well.
+  assert.equal(macKey("ArrowLeft"), null);
+  assert.equal(macKey("Backspace"), null);
+  assert.equal(macKey("ArrowUp", { altKey: true }), null);
+  assert.equal(macKey("ArrowUp", { metaKey: true }), null);
+  assert.equal(macKey("ArrowLeft", { altKey: true, shiftKey: true }), null);
+  assert.equal(macKey("ArrowLeft", { metaKey: true, ctrlKey: true }), null);
+  assert.equal(macKey("Backspace", { altKey: true, metaKey: true }), null);
+  assert.equal(macKey("Backspace", { altKey: true, isComposing: true }), null);
 });
