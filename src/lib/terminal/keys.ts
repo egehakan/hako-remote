@@ -219,3 +219,54 @@ export function encodeKeyEvent(
   if (!event.ctrlKey) return null;
   return encodeKey(event.key, { ...mods, shift: false }, modes);
 }
+
+/** The line editing moves a Mac's text fields make with Option and Command. */
+export type EditAction =
+  | "wordLeft"
+  | "wordRight"
+  | "deleteWordBack"
+  | "deleteWordForward"
+  | "lineStart"
+  | "lineEnd"
+  | "deleteLineBack"
+  | "deleteLineForward";
+
+/**
+ * The emacs bytes for each move, which zsh, bash and Claude Code all read the same way (as
+ * Terminal.app and iTerm2 send them).
+ */
+export const EDIT_BYTES: Record<EditAction, string> = {
+  wordLeft: `${ESC}b`,
+  wordRight: `${ESC}f`,
+  deleteWordBack: `${ESC}\x7f`,
+  deleteWordForward: `${ESC}d`,
+  lineStart: "\x01",
+  lineEnd: "\x05",
+  deleteLineBack: "\x15",
+  deleteLineForward: "\x0b",
+};
+
+const OPTION_EDITS: Record<string, EditAction> = {
+  ArrowLeft: "wordLeft",
+  ArrowRight: "wordRight",
+  Backspace: "deleteWordBack",
+  Delete: "deleteWordForward",
+};
+
+const COMMAND_EDITS: Record<string, EditAction> = {
+  ArrowLeft: "lineStart",
+  ArrowRight: "lineEnd",
+  Backspace: "deleteLineBack",
+  Delete: "deleteLineForward",
+};
+
+/**
+ * The edit a Mac keyboard asks for with Option or Command (alone) and an arrow, Backspace or
+ * Delete, or null for any other key. Option with a letter stays a typed character.
+ */
+export function macEditAction(event: KeyEventLike): EditAction | null {
+  if (event.isComposing || event.ctrlKey || event.shiftKey || event.altKey === event.metaKey) {
+    return null;
+  }
+  return (event.altKey ? OPTION_EDITS : COMMAND_EDITS)[event.key] ?? null;
+}

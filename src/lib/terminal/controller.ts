@@ -1,7 +1,17 @@
 // Everything one open terminal consists of on this side: the session, the drawn surface, and the
 // ways input reaches the Mac.
 
-import { encodeKey, encodeKeyEvent, encodePaste, encodeText, type KeyEventLike } from "./keys";
+import { APPLE } from "../platform";
+import {
+  EDIT_BYTES,
+  type EditAction,
+  encodeKey,
+  encodeKeyEvent,
+  encodePaste,
+  encodeText,
+  type KeyEventLike,
+  macEditAction,
+} from "./keys";
 import {
   activeSticky,
   consumeSticky,
@@ -99,6 +109,7 @@ export class TerminalController {
       onScrolledUp: (scrolledUp) => this.set({ scrolledUp }),
     });
     this.session = new TerminalSession(options.sessionId, this.surface, options.machine);
+    this.surface.terminal.attachCustomKeyEventHandler((event) => this.xtermKey(event));
     if (!options.touch) this.providePathLinks();
   }
 
@@ -171,8 +182,34 @@ export class TerminalController {
     if (count > 0) this.send("\x7f".repeat(count));
   }
 
+  /** A line edit, as Option or Command with an arrow or Backspace makes it on a Mac. */
+  edit(action: EditAction): void {
+    this.useSticky();
+    this.send(EDIT_BYTES[action]);
+  }
+
+  /**
+   * Keys reaching xterm's own text field (a mouse and keyboard): xterm sends Option+Left as a
+   * modified arrow that shells ignore, and nothing for Command, so a Mac's edits are taken first.
+   */
+  private xtermKey(event: KeyboardEvent): boolean {
+    const action = APPLE ? macEditAction(event) : null;
+    if (action === null) return true;
+    if (event.type === "keydown") {
+      // Otherwise the browser acts on it as well; Command+Left can go back a page.
+      event.preventDefault();
+      this.edit(action);
+    }
+    return false;
+  }
+
   /** A key of a hardware keyboard. Returns true when it was sent and the browser should stop. */
   keyEvent(event: KeyEventLike): boolean {
+    const action = APPLE ? macEditAction(event) : null;
+    if (action !== null) {
+      this.edit(action);
+      return true;
+    }
     const data = encodeKeyEvent(event, activeSticky(this.state.sticky), this.surface.keyModes);
     if (data === null) return false;
     this.useSticky();

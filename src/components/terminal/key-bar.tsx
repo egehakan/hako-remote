@@ -14,6 +14,7 @@ import {
   TextSelectIcon,
 } from "lucide-react";
 import type { TerminalController } from "@/lib/terminal/controller";
+import type { EditAction } from "@/lib/terminal/keys";
 import type { Sticky } from "@/lib/terminal/modifiers";
 import type { InputMode } from "@/lib/terminal/prefs";
 import { cn } from "@/lib/utils";
@@ -38,7 +39,9 @@ type KeyBarProps = {
   onView: () => void;
 };
 
-type ExtraKey = { label: string; name: string; key: string; ctrl?: boolean };
+type ExtraKey =
+  | { label: string; name: string; key: string; ctrl?: boolean }
+  | { label: string; name: string; edit: EditAction };
 
 /** The keys behind "more": too rare for the bar, too awkward to reach on a phone keyboard. */
 const EXTRA_KEYS: ExtraKey[] = [
@@ -51,6 +54,13 @@ const EXTRA_KEYS: ExtraKey[] = [
   { label: "pgup", name: "Page up", key: "PageUp" },
   { label: "pgdn", name: "Page down", key: "PageDown" },
   { label: "del", name: "Delete", key: "Delete" },
+  // A Mac's line edits, labelled with the keys that make them there.
+  { label: "⌥←", name: "Word left", edit: "wordLeft" },
+  { label: "⌥→", name: "Word right", edit: "wordRight" },
+  { label: "⌥⌫", name: "Delete word", edit: "deleteWordBack" },
+  { label: "⌘←", name: "Line start", edit: "lineStart" },
+  { label: "⌘→", name: "Line end", edit: "lineEnd" },
+  { label: "⌘⌫", name: "Delete to line start", edit: "deleteLineBack" },
   { label: "|", name: "Pipe", key: "|" },
   { label: "~", name: "Tilde", key: "~" },
   { label: "/", name: "Slash", key: "/" },
@@ -132,8 +142,12 @@ export function KeyBar({
                 key={extra.label}
                 aria-label={extra.name}
                 disabled={!enabled}
-                repeat={extra.key.length > 1}
-                onPress={() => controller.press(extra.key, { ctrl: extra.ctrl })}
+                repeat={"edit" in extra || extra.key.length > 1}
+                onPress={() =>
+                  "edit" in extra
+                    ? controller.edit(extra.edit)
+                    : controller.press(extra.key, { ctrl: extra.ctrl })
+                }
               >
                 {extra.label}
               </KeyButton>
