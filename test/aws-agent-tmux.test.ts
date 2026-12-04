@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { WebSocketServer, type WebSocket } from "ws";
 import { startAgent } from "../agent/agent.ts";
+import { Tmux } from "../agent/tmux.ts";
 import { decodeOutputFrame } from "../shared/frames.ts";
 import type { Window } from "../shared/protocol.ts";
 
@@ -225,6 +226,27 @@ test(
       relay.close();
       tmux("kill-server");
       rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "the agent puts its server options on a tmux server that was already running",
+  { skip: !hasTmux && "tmux is not installed here", timeout: 30_000 },
+  async () => {
+    const socketName = `hako-test-options-${process.pid}`;
+    const tmux = (...args: string[]) =>
+      spawnSync("tmux", ["-L", socketName, "-f", "/dev/null", ...args], { encoding: "utf8" });
+    const server = new Tmux(socketName, "/dev/null", process.env);
+    try {
+      assert.equal(await server.applyServerOptions(), false, "no server runs yet");
+      assert.equal(tmux("new-session", "-d", "-s", "old").status, 0);
+      // tmux's own default before 3.5, as a server an older agent started could have it.
+      tmux("set-option", "-s", "escape-time", "500");
+      assert.equal(await server.applyServerOptions(), true);
+      assert.equal(tmux("show-options", "-s", "-v", "escape-time").stdout.trim(), "10");
+    } finally {
+      tmux("kill-server");
     }
   },
 );

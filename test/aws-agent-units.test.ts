@@ -8,6 +8,7 @@ import {
   writeFileSync,
   statSync,
   chmodSync,
+  readFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,7 +38,7 @@ import {
   type TerminalHost,
   TmuxTerminal,
 } from "../agent/terminal.ts";
-import { parseProgram, type Tmux } from "../agent/tmux.ts";
+import { parseProgram, SERVER_OPTIONS, type Tmux } from "../agent/tmux.ts";
 import { commandLine } from "../agent/previews.ts";
 import { createFsMethods } from "../scripts/mock-files.ts";
 import type { NotifyEvent } from "../shared/notify.ts";
@@ -336,4 +337,13 @@ test("the program's modes are read once output goes quiet, and told only when th
   assert.equal(events.length, 1);
   t.mock.timers.tick(PROGRAM_MAX_WAIT_MS);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("tmux.conf gives a new server the options the agent puts on a running one", () => {
+  const conf = readFileSync(new URL("../agent/tmux.conf", import.meta.url), "utf8");
+  const set = new Map(
+    [...conf.matchAll(/^set -s (\S+) (\S+)$/gm)].map((match) => [match[1], match[2]]),
+  );
+  assert.deepEqual(Object.fromEntries(set), Object.fromEntries(SERVER_OPTIONS));
+  assert.equal(set.get("escape-time"), "10");
 });

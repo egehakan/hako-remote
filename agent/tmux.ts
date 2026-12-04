@@ -41,6 +41,16 @@ const SESSION_FORMAT = [
 ].join(SEPARATOR);
 const TITLE_FIELD = 9;
 
+/**
+ * Server options the agent holds its tmux server to. tmux.conf sets the same for a new server; a
+ * server an older agent started gets them from `applyServerOptions`.
+ */
+export const SERVER_OPTIONS: readonly (readonly [name: string, value: string])[] = [
+  // How long tmux waits after an Esc for the rest of a sequence. The default 500 ms holds back a
+  // lone Esc, and the client sends Option+Backspace and Option+arrows as Esc and one byte at once.
+  ["escape-time", "10"],
+];
+
 /** `PROGRAM_FORMAT` as tmux printed it, or null when it is not that. */
 export function parseProgram(text: string): TermProgram | null {
   const match = /^([01]) ([01])$/.exec(text.trim());
@@ -90,6 +100,14 @@ export class Tmux {
       stdout: result.stdout ?? "",
       stderr: result.stderr ?? result.error?.message ?? "",
     };
+  }
+
+  /** Sets `SERVER_OPTIONS` on the running server. False when none runs. */
+  async applyServerOptions(): Promise<boolean> {
+    for (const [name, value] of SERVER_OPTIONS) {
+      if ((await this.run(["set-option", "-s", name, value])).code !== 0) return false;
+    }
+    return true;
   }
 
   /** Every session of the server, or none when it is not running. */

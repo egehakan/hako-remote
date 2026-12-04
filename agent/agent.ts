@@ -164,6 +164,7 @@ export async function startAgent(options: AgentOptions) {
   }
   const env = cleanEnvironment(process.env, HOME);
   const tmux = new Tmux(options.tmuxSocket ?? "hako", TMUX_CONFIG, env);
+  if (await tmux.applyServerOptions()) log("applied the server options to the running tmux server");
   const clientEnv = { ...env, TERM: "xterm-256color", COLORTERM: "truecolor" };
   const sessionVariables = (id: string) => ({
     HAKO_SESSION_ID: id,
